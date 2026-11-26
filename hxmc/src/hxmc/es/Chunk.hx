@@ -1829,14 +1829,14 @@ class Chunk {
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
 
 	// (modules) a cycle of files where one's class extends another's (`Ast`'s `NodeDefault`, extended by classes of
-	// `AstGenerated` and `Flow`, which `Ast` imports back): no order of ES imports runs every super class first, as
-	// whichever file starts first starts the others while it has not run. Its files import each other through a file
+	// `AstGenerated` and `Flow`, which `Ast` imports back) that no order of ES imports runs every super class first in,
+	// as whichever file starts first starts the others while it has not run (late: the files that ran too early). Its files import each other through a file
 	// of their own instead, `_cycle<n>`, which re-exports them in the order their classes extend each other (super
 	// classes first): every file imports the cycle's, and what its own code runs at load time is all that runs then.
 	final barrelOf = new Map<Int, Int>();
 	final barrelMembers = new Map<Int, Array<Int>>();
 
-	function barrels() {
+	function barrels(late:Array<Int>) {
 		// (Tarjan: the strongly connected components of the imports)
 		var index = new Map<Int, Int>(), low = new Map<Int, Int>(), onStack = new Map<Int, Bool>(), stack = [], n = 0;
 		var sccs:Array<Array<Int>> = [];
@@ -1881,7 +1881,7 @@ class Chunk {
 				depth.set(i, best);
 				return best;
 			}
-			if (!Lambda.exists(c, i -> depthOf(i) > 0)) continue;
+			if (!Lambda.exists(c, i -> late.contains(i)) || !Lambda.exists(c, i -> depthOf(i) > 0)) continue;
 			c.sort((a, b) -> depthOf(a) != depthOf(b) ? depthOf(a) - depthOf(b) : Reflect.compare(files[a].path, files[b].path));
 			var b = new OutFile(files.length, null);
 			b.path = "_cycle" + Lambda.count(barrelMembers) + ext;
@@ -1917,7 +1917,6 @@ class Chunk {
 			for (s => from in f.needs) if (from >= 0 && from != f.id && !l.contains(from) && hasValue(files[from])) l.push(from);
 			f.deps = sortDeps(l);
 		}
-		barrels();
 		function closure(roots:Array<Int>, seen:Map<Int, Bool>) {
 			var stack = roots.copy();
 			while (stack.length > 0) {
@@ -1954,23 +1953,31 @@ class Chunk {
 		var own = files[0].deps;
 		var fixes:Array<Int> = [];
 		reachAll();
-		for (round in 0...20) {
-			var l = [];
-			for (i in fixes.concat(always).concat(unreached).concat(own)) if (!l.contains(i) && i != 0) l.push(i);
-			files[0].deps = barrelDeps(files[0], l);
-			simulate();
-			var late = lateFiles();
-			for (i in lateStatics()) if (!late.contains(i)) late.push(i);
-			var added = false;
-			for (i in late) if (!fixes.contains(i)) {
-				fixes.push(i);
-				added = true;
-			}
-			if (!added) {
-				for (i in lateFiles()) Sys.println("es-modules: " + files[i].path + " defines a class before its super class's module runs (a cycle)");
-				break;
+		function fix() {
+			fixes = [];
+			for (round in 0...20) {
+				var l = [];
+				for (i in fixes.concat(always).concat(unreached).concat(own)) if (!l.contains(i) && i != 0) l.push(i);
+				files[0].deps = barrelDeps(files[0], l);
+				simulate();
+				var late = lateFiles();
+				for (i in lateStatics()) if (!late.contains(i)) late.push(i);
+				var added = false;
+				for (i in late) if (!fixes.contains(i)) {
+					fixes.push(i);
+					added = true;
+				}
+				if (!added) break;
 			}
 		}
+		fix();
+		// (where no order of the imports does: the cycles of those files import through a file of their own)
+		var late = lateFiles();
+		if (modules && late.length > 0) {
+			barrels(late);
+			fix();
+		}
+		for (i in lateFiles()) Sys.println("es-modules: " + files[i].path + " defines a class before its super class's module runs (a cycle)");
 		if (Gctx.rawDefined(com, "hxmc.js.order_report"))
 			Sys.println("es-modules: " + fixes.length + " modules run first (" + [for (i in fixes) files[i].path].join(", ") + ")");
 	}
