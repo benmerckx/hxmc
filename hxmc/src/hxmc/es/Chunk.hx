@@ -1793,6 +1793,7 @@ class Chunk {
 
 	// whether a file defines anything (an interface without a value does not)
 	function hasValue(f:OutFile):Bool {
+		if (barrelMembers.exists(f.id)) return true;
 		for (item in f.items) switch item.t {
 			case TClassDecl(c) if (hasClassFlag(c, CInterface) && !runtimeInterfaces):
 			case _: return true;
@@ -1827,6 +1828,84 @@ class Chunk {
 
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
 
+	// (modules) a cycle of files where one's class extends another's (`Ast`'s `NodeDefault`, extended by classes of
+	// `AstGenerated` and `Flow`, which `Ast` imports back): no order of ES imports runs every super class first, as
+	// whichever file starts first starts the others while it has not run. Its files import each other through a file
+	// of their own instead, `_cycle<n>`, which re-exports them in the order their classes extend each other (super
+	// classes first): every file imports the cycle's, and what its own code runs at load time is all that runs then.
+	final barrelOf = new Map<Int, Int>();
+	final barrelMembers = new Map<Int, Array<Int>>();
+
+	function barrels() {
+		// (Tarjan: the strongly connected components of the imports)
+		var index = new Map<Int, Int>(), low = new Map<Int, Int>(), onStack = new Map<Int, Bool>(), stack = [], n = 0;
+		var sccs:Array<Array<Int>> = [];
+		function strong(v:Int) {
+			index.set(v, n);
+			low.set(v, n);
+			n++;
+			stack.push(v);
+			onStack.set(v, true);
+			for (w in files[v].deps) {
+				if (!index.exists(w)) {
+					strong(w);
+					low.set(v, Std.int(Math.min(low.get(v), low.get(w))));
+				} else if (onStack.exists(w)) low.set(v, Std.int(Math.min(low.get(v), index.get(w))));
+			}
+			if (low.get(v) == index.get(v)) {
+				var c = [];
+				while (true) {
+					var w = stack.pop();
+					onStack.remove(w);
+					c.push(w);
+					if (w == v) break;
+				}
+				if (c.length > 1) sccs.push(c);
+			}
+		}
+		for (f in files) if (f.id != 0 && !isSplit(f) && !index.exists(f.id)) strong(f.id);
+		for (c in sccs) {
+			var inCycle = [for (i in c) i => true];
+			// (the depth of its classes' super classes in the cycle's files)
+			var depth = new Map<Int, Int>();
+			function depthOf(i:Int):Int {
+				if (depth.exists(i)) return depth.get(i);
+				depth.set(i, 0);
+				var best = 0;
+				for (item in files[i].items) switch item.t {
+					case TClassDecl({clSuper: {cls: s}}):
+						var other = byPath.get(dot(s.clPath));
+						if (other != null && other.file != i && inCycle.exists(other.file)) best = Std.int(Math.max(best, depthOf(other.file) + 1));
+					case _:
+				}
+				depth.set(i, best);
+				return best;
+			}
+			if (!Lambda.exists(c, i -> depthOf(i) > 0)) continue;
+			c.sort((a, b) -> depthOf(a) != depthOf(b) ? depthOf(a) - depthOf(b) : Reflect.compare(files[a].path, files[b].path));
+			var b = new OutFile(files.length, null);
+			b.path = "_cycle" + Lambda.count(barrelMembers) + ext;
+			files.push(b);
+			barrelMembers.set(b.id, c);
+			for (i in c) barrelOf.set(i, b.id);
+			b.deps = c.copy();
+			if (Gctx.rawDefined(com, "hxmc.js.order_report"))
+				Sys.println("es-modules: " + b.path + " orders a cycle of " + c.length + " files whose classes extend each other's (" + [for (i in c) files[i].path].join(", ") + ")");
+		}
+		for (f in files) if (!barrelMembers.exists(f.id)) f.deps = barrelDeps(f, f.deps);
+	}
+
+	// the files f imports, the cycles' files through their cycle's file
+	function barrelDeps(f:OutFile, deps:Array<Int>):Array<Int> {
+		var out = [];
+		for (d in deps) {
+			var b = barrelOf.get(d);
+			var to = b == null || barrelMembers.exists(f.id) ? d : b;
+			if (to != f.id && !out.contains(to)) out.push(to);
+		}
+		return out;
+	}
+
 	// The order the files run in: each after what it imports, in the order of its imports, a split's once its
 	// parents' have (ES modules). The entry imports first the modules of the classes whose super classes would
 	// run after them, of what the generated code always uses, and the modules nothing imports (their `__init__`,
@@ -1838,6 +1917,7 @@ class Chunk {
 			for (s => from in f.needs) if (from >= 0 && from != f.id && !l.contains(from) && hasValue(files[from])) l.push(from);
 			f.deps = sortDeps(l);
 		}
+		barrels();
 		function closure(roots:Array<Int>, seen:Map<Int, Bool>) {
 			var stack = roots.copy();
 			while (stack.length > 0) {
@@ -1877,7 +1957,7 @@ class Chunk {
 		for (round in 0...20) {
 			var l = [];
 			for (i in fixes.concat(always).concat(unreached).concat(own)) if (!l.contains(i) && i != 0) l.push(i);
-			files[0].deps = l;
+			files[0].deps = barrelDeps(files[0], l);
 			simulate();
 			var late = lateFiles();
 			for (i in lateStatics()) if (!late.contains(i)) late.push(i);
@@ -2008,8 +2088,20 @@ class Chunk {
 		if (enumValueFiles.exists(f.id) || f.names.enumValue) rtNames.push((rtNames.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
 		if (rtNames.length > 0)
 			b.add("import " + (rtFiles.exists(f.id) ? "" : "type ") + "{ " + rtNames.join(", ") + " } from " + Printer.quote(rel(path, RUNTIME)) + ";\n");
+		if (barrelMembers.exists(f.id)) {
+			// (a cycle's file: its files' bindings that others import, in the order they run)
+			for (d in f.deps) {
+				var syms = new Map<String, Bool>();
+				for (o in files) for (s => from in o.needs) if (from == d && o.id != d) syms.set(s.name, true);
+				var names = [for (k in syms.keys()) k];
+				names.sort(Reflect.compare);
+				var target = Printer.quote(rel(path, files[d].path));
+				b.add(names.length == 0 ? "import " + target + ";\n" : "export { " + names.join(", ") + " } from " + target + ";\n");
+			}
+			return b.toString();
+		}
 		for (d in f.deps) {
-			var syms = [for (s => from in f.needs) if (from == d) s];
+			var syms = [for (s => from in f.needs) if (from == d || (barrelMembers.exists(d) && barrelOf.get(from) == d)) s];
 			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
 			// (as another of its names where the file has that one: aliases)
 			var names = [for (s in syms) f.alias.exists(s) ? s.name + " as " + f.alias.get(s) : s.name];
@@ -2059,6 +2151,7 @@ class Chunk {
 		var decls = printAll(docs);
 		// (what the printing found the files use (class heads' interfaces): imported too)
 		for (f in files) for (s => from in f.needs) if (from >= 0 && from != f.id && !f.deps.contains(from) && hasValue(files[from])) f.deps.push(from);
+		for (f in files) if (!barrelMembers.exists(f.id)) f.deps = barrelDeps(f, f.deps);
 		// (the types the runtime names) (`{js.Boot}`): registered by their modules in `$hx.types`)
 		if (rtUsed.exists("load")) {
 			rtUsed.remove("load");
