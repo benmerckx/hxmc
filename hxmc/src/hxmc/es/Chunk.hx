@@ -628,7 +628,19 @@ class Chunk {
 		});
 	}
 
-	public function feature(f:String):Bool return Gctx.hasFeature(com, f);
+	// (the lowerings ask in parallel, and Gctx.hasFeature notes what it found in a table of the program's: one at a time,
+	// as Genjs's protectFeatures)
+	static final featuresMutex = new sys.thread.Mutex();
+
+	public function feature(f:String):Bool {
+		featuresMutex.acquire();
+		var r = try Gctx.hasFeature(com, f) catch (e:haxe.Exception) {
+			featuresMutex.release();
+			throw e;
+		}
+		featuresMutex.release();
+		return r;
+	}
 
 	// a reference as the output has it (the printers': changes nothing)
 	function refEx(r:Ref, p:Null<Pos>):Ex return switch r {
