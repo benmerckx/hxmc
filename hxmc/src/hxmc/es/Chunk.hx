@@ -2541,11 +2541,15 @@ class Chunk {
 
 	// ------------------------------------------------------------------ names
 
+	static final RUNTIME_GLOBALS = ["Symbol", "Object", "Array", "Function", "Map", "URL"];
+
 	function name() {
 		var taken = new Map<String, Bool>();
 		for (k in RESERVED.keys()) taken.set(k, true);
 		// (modules: a file's names are its own, its code's locals only; the bundle's one scope, all of them)
 		if (!modules) for (k in localNames.keys()) taken.set(k, true);
+		// (the bundle: the globals the runtime's code names, which a type of that name would shadow (tsc-haxe's `Symbol`))
+		if (!modules) for (k in RUNTIME_GLOBALS) taken.set(k, true);
 		for (k in globals.keys()) taken.set(k, true);
 		for (k in rawWords.keys()) taken.set(k, true);
 		taken.set("$hx", true);
