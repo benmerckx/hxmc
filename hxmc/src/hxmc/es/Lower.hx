@@ -357,7 +357,13 @@ class Lower {
 					if (dead.exists(from.vId)) dead.set(v.vId, true);
 					if (possible.exists(from.vId)) possible.set(v.vId, possible.get(from.vId));
 				}
-				push(SVar(kind, [{name: local(v), init: init == null ? null : as(expr(init), init.etype, v.vType)}]));
+				// (TypeScript: a local's value as it has the local declared, an inlined abstract's `this` (Haxe: its underlying
+				// type, Any) the abstract's)
+				var seen = init == null ? null : switch Texpr.skip(init).eexpr {
+					case TLocal(w) if (ts): w.vType;
+					case _: init.etype;
+				}
+				push(SVar(kind, [{name: local(v), init: init == null ? null : as(expr(init), seen, v.vType)}]));
 			case TBinop(OpAssign, target, value) if (statementLike(value) && pureTarget(target)):
 				stmt(distribute(value, x -> mk(TBinop(OpAssign, target, x), target.etype, x.epos)), out);
 			case TReturn(v) if (v != null && statementLike(v)):

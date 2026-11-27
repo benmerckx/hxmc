@@ -52,8 +52,11 @@ class Casts {
 		var m = a.aMeta;
 		return !core.Meta.has(core.Meta.CoreType, m) && !core.Meta.has(core.Meta.MultiType, m) && !core.Meta.has(core.Meta.Extern, m)
 			&& !(a.aPath.pack.length == 0 && a.aPath.name == "EnumValue")
-			// (one over Dynamic, Any: nothing to tell apart; the std's constraints, haxe.Constructible, haxe.Function)
-			&& !isDynamic(a.aThis) && !follow(a.aThis).match(TAbstract({aPath: {pack: [], name: "Any"}}, _))
+			// (Any; haxe.Function, TypeScript's function type (Dts); haxe.Constructible, a constraint, which only @:generic
+			// code uses, specialized before generation: no counterpart. An abstract over Dynamic is a type of its own like
+			// any other, which only its code makes, but where `from`/`to` say otherwise)
+			&& !(a.aPath.pack.length == 0 && a.aPath.name == "Any")
+			&& !(a.aPath.pack.length == 1 && a.aPath.pack[0] == "haxe" && (a.aPath.name == "Function" || a.aPath.name == "Constructible"))
 			// (a rest argument's: JavaScript's rest parameter, an array)
 			&& !(a.aPath.pack.length == 1 && a.aPath.pack[0] == "haxe" && a.aPath.name == "Rest");
 	}
