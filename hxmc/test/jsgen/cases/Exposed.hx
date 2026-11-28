@@ -16,6 +16,8 @@
 // dts has: perimeter(): HxTypes.Length;
 // dts has: const brand: unique symbol;
 // dts has: type Length = number & { readonly [HxTypes.brand]: { readonly "Length": number } };
+// output has: $hx.expose("Exposed.greet",
+// output has: $hx.expose("lib.b",
 // dts lacks: get_kind
 // dts lacks: secret
 class Shape {
@@ -64,6 +66,11 @@ class Circle extends Shape {
 abstract Length(Float) to Float {
 	public inline function new(v:Float) this = v;
 }
+
+// (module-level: under the module's path or the one given; read by nothing, the minifier names them too)
+@:expose function greet() return "hi";
+
+@:expose("lib.b") final b = "c";
 
 class Exposed {
 	static function main() {

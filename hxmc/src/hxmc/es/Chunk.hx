@@ -297,7 +297,7 @@ class Chunk {
 	// the interfaces the code takes as values (instanceof)
 	var interfaceValues = false;
 	// externs with @:jsRequire
-	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>}>();
+	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool}>();
 	var mainCode:Array<St> = [];
 	// types whose code a deferred `__init__` reaches: not initialized before it runs
 	final tainted = new Map<Int, Bool>();
@@ -388,6 +388,15 @@ class Chunk {
 
 	function isRequire(c:TClass):Bool return hasClassFlag(c, CExtern) && Meta.has(Meta.JsRequire, c.clMeta);
 
+	// (modules) a @:jsRequire extern of no path that stands for the module's exports, not its default export: an enum
+	// abstract's values, or a class of statics only (`import * as`, as genes has it)
+	static function wholeModule(c:TClass):Bool return switch c.clKind {
+		case KAbstractImpl(a): Meta.has(Meta.Enum, a.aMeta);
+		case KNormal: !hasClassFlag(c, CInterface) && c.clSuper == null && c.clConstructor == null && c.clFields.length == 0
+			&& !Lambda.exists(c.clStatics, f -> Meta.has(Meta.SelfCall, f.cfMeta));
+		case _: false;
+	}
+
 	function collect() {
 		// (what an instance's call may run: the classes extending a class, and those implementing an interface, or an
 		// interface extending it; reaches)
@@ -408,8 +417,8 @@ class Chunk {
 				var p = c.clPath;
 				var s = new Sym(SType(t), p.name);
 				switch m.exprs {
-					case [{expr: EConst(String(mod, _))}]: requires.set(dot(p), {sym: s, module: mod, path: null});
-					case [{expr: EConst(String(mod, _))}, {expr: EConst(String(sub, _))}]: requires.set(dot(p), {sym: s, module: mod, path: sub});
+					case [{expr: EConst(String(mod, _))}]: requires.set(dot(p), {sym: s, module: mod, path: null, whole: wholeModule(c)});
+					case [{expr: EConst(String(mod, _))}, {expr: EConst(String(sub, _))}]: requires.set(dot(p), {sym: s, module: mod, path: sub, whole: false});
 					case _: Error.abort("Unsupported @:jsRequire format", m.pos);
 				}
 			// (an extern's `__init__`: run, as Genjs does)
@@ -419,7 +428,11 @@ class Chunk {
 			case TClassDecl(c):
 				var m = fieldsModule(c);
 				var item = add(t, m == null ? c.clPath : m.mPath);
-				if (m != null) for (f in c.clStatics) moduleFieldOwner.set(dot(m.mPath) + "." + f.cfName, item);
+				// (their names: now, that the minifier has them all, those nothing reads too: @:expose's)
+				if (m != null) for (f in c.clStatics) {
+					moduleFieldOwner.set(dot(m.mPath) + "." + f.cfName, item);
+					moduleField(m, f);
+				}
 			case TEnumDecl(e) if (!hasEnumFlag(e, EnExtern)):
 				add(t, e.ePath);
 			case _:
@@ -2000,10 +2013,17 @@ class Chunk {
 			names.sort(Reflect.compare);
 			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, files[d].path)) + ";\n");
 		}
+		// (an ES module's exports: its default export, `"default"`; a named one, `"A"`, and its properties, `"A.B"`; all of
+		// them, wholeModule. A CommonJS module's `module.exports` is its default export)
 		for (r in requires) if (f.needs.exists(r.sym)) {
-			if (r.path == null) b.add("import " + r.sym.name + " from " + Printer.quote(r.module) + ";\n") else {
-				b.add("import " + r.sym.name + "$default from " + Printer.quote(r.module) + ";\n");
-				b.add("const " + r.sym.name + " = " + r.sym.name + "$default." + r.path + ";\n");
+			var from = " from " + Printer.quote(r.module) + ";\n";
+			if (r.path == null || r.path == "default") b.add("import " + (r.whole ? "* as " : "") + r.sym.name + from) else {
+				var parts = r.path.split(".");
+				var first = parts.shift();
+				if (parts.length == 0) b.add("import { " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
+					b.add("import { " + first + " as " + r.sym.name + "$" + first + " }" + from);
+					b.add("const " + r.sym.name + " = " + r.sym.name + "$" + first + "." + parts.join(".") + ";\n");
+				}
 			}
 		}
 		return b.toString();
@@ -2825,7 +2845,7 @@ class Chunk {
 		for (item in file.items) {
 			switch item.t {
 				case TClassDecl(c) if (fieldsModule(c) != null):
-					moduleFieldsDecl(body, item, c, deferredStatics);
+					moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 				case TClassDecl(c) if (hasClassFlag(c, CInterface)):
 					if (tsOut) body.statement(exp(st(SInterface(item.sym, c))));
 					continue;
@@ -3082,12 +3102,19 @@ class Chunk {
 		return found;
 	}
 
-	function moduleFieldsDecl(body:Doc, item:Item, c:TClass, deferredStatics:Array<St>) {
+	function moduleFieldsDecl(body:Doc, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		var m = fieldsModule(c);
+		// (@:expose: at the module's path, as Genjs has it; a function where it is declared, a variable once it has its value)
+		function expose(f:TClassField, later:Bool)
+			Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
+				var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(moduleField(m, f)))]))));
+				if (later) exposed.push(e) else body.statement(e);
+			});
 		for (f in c.clStatics) {
 			var fn = item.fns.get(f);
 			if (fn != null) {
 				body.statement(exp(st(SFunction(fn))));
+				expose(f, false);
 				continue;
 			}
 			var v = item.values.get(f);
@@ -3099,6 +3126,7 @@ class Chunk {
 				body.statement(exp(st(SVar(VLet, [{name: s, init: null}]))));
 				deferredStatics.push(st(SExpr(ex(EAssign("=", ex(EId(s)), v)))));
 			}
+			expose(f, true);
 		}
 	}
 

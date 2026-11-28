@@ -108,9 +108,10 @@ class Ts implements Types {
 			case _: false;
 		}
 		function fieldKey(n:String) return EsTools.validIdent(n) ? n : Printer.quote(n);
-		var decl = new StringBuf();
 		var ifaces = [];
-		decl.add("{\n");
+		// (the declaration's members: a nullary constructor's value (`value`: of a generic enum, not a GADT's
+		// constructor), the others' construct signatures)
+		var members:Array<{key:String, text:String, value:Bool}> = [];
 		for (n in names) {
 			var f = en.eConstrs.find(n);
 			var own = f.efParams.toArray();
@@ -119,18 +120,6 @@ class Ts implements Types {
 				case _: null;
 			}
 			var ret = sig == null ? f.efType : sig.ret;
-			// (the declaration: a nullary constructor's value, the others' construct signatures)
-			if (sig == null) {
-				scope = outer;
-				decl.add(indent + "\treadonly " + fieldKey(n) + ": " + type(ret) + ";\n");
-			} else {
-				var tps = eps.concat([for (p in own) if (!enumNames.contains(p.ttpName)) p]);
-				scope = outer.concat([for (p in tps) p.ttpName]);
-				var s = "(" + dts(() -> Dts.args(sig, ref, scope)) + ") => " + type(ret);
-				// (but the enum's a GADT's constructor doesn't name)
-				tps = [for (p in tps) if (new EReg("\\b" + p.ttpName + "\\b", "").match(s)) p];
-				decl.add(indent + "\treadonly " + fieldKey(n) + ": new " + params(haxe.ds.Vector.fromArrayCopy(tps)) + s + ";\n");
-			}
 			// (its own parameters the result fixes, the enum's arguments it requires)
 			var fixedOwn:Array<TypedTypeParam> = [];
 			var fixedTo:Array<T> = [];
@@ -150,6 +139,17 @@ class Ts implements Types {
 				case _:
 			}
 			var rest = [for (p in own) if (!fixedOwn.contains(p) && !enumNames.contains(p.ttpName)) p];
+			if (sig == null) {
+				scope = outer;
+				members.push({key: fieldKey(n), text: type(ret), value: conds.length == 0 && eps.length > 0});
+			} else {
+				var tps = eps.concat([for (p in own) if (!enumNames.contains(p.ttpName)) p]);
+				scope = outer.concat([for (p in tps) p.ttpName]);
+				var s = "(" + dts(() -> Dts.args(sig, ref, scope)) + ") => " + type(ret);
+				// (but the enum's a GADT's constructor doesn't name)
+				tps = [for (p in tps) if (new EReg("\\b" + p.ttpName + "\\b", "").match(s)) p];
+				members.push({key: fieldKey(n), text: "new " + params(haxe.ds.Vector.fromArrayCopy(tps)) + s, value: false});
+			}
 			scope = outer.concat(enumNames).concat([for (p in rest) p.ttpName]);
 			function fixed(t:T) return fixedOwn.length == 0 ? t : applyParams(haxe.ds.Vector.fromArrayCopy(fixedOwn), haxe.ds.Vector.fromArrayCopy(fixedTo), t);
 			var fields = sig == null ? [] : [for (a in sig.args) {key: fieldKey(a.name), type: type(fixed(a.type))}];
@@ -162,10 +162,10 @@ class Ts implements Types {
 				tparams: tparams,
 				fields: fields,
 				cond: cond,
-				args: eps.length + rest.length == 0 ? "" : "<" + enumNames.concat([for (_ in rest) "any"]).join(", ") + ">"
+				args: eps.length + rest.length == 0 ? "" : "<" + enumNames.concat([for (_ in rest) "any"]).join(", ") + ">",
+				arity: eps.length + rest.length
 			});
 		}
-		decl.add(indent + "}");
 		scope = outer;
 		// (an interface's name: the constructor's, but where a type its fields name would mean it instead; none: `null`, an
 		// empty enum's only value)
@@ -187,6 +187,15 @@ class Ts implements Types {
 			var m = name + "." + n + i.args;
 			i.cond == null ? m : "(" + i.cond + " ? " + m + " : never)";
 		}];
+		var decl = new StringBuf();
+		decl.add("{\n");
+		// (a generic enum's nullary value: of its `any` arguments, but where the enum's a GADT's, of its members that aren't
+		// conditional: the union's `[Q] extends [E]` of `any` is both, which generic code's `Step<Item, Q>` doesn't take)
+		var plain = [for (i in ifaces) if (i.cond == null) name + "." + i.ctor + "<" + [for (_ in 0...i.arity) "any"].join(", ") + ">"];
+		var gadt = Lambda.exists(ifaces, i -> i.cond != null);
+		for (m in members)
+			decl.add(indent + "\treadonly " + m.key + ": " + (m.value && gadt ? plain.join(" | ") : m.text) + ";\n");
+		decl.add(indent + "}");
 		b.add(indent + exp + "type " + name + params(en.eParams) + " = " + (union.length == 0 ? "null" : union.join(" | ")) + ";\n");
 		if (ifaces.length > 0) {
 			b.add(indent + exp + "declare namespace " + name + " {\n");

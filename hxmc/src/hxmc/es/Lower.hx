@@ -357,7 +357,7 @@ class Lower {
 					if (dead.exists(from.vId)) dead.set(v.vId, true);
 					if (possible.exists(from.vId)) possible.set(v.vId, possible.get(from.vId));
 				}
-				push(SVar(kind, [{name: local(v), init: init == null ? null : as(expr(init), init.etype, v.vType)}]));
+				push(SVar(kind, [{name: local(v), init: init == null ? null : valueAs(init, v.vType)}]));
 			case TBinop(OpAssign, target, value) if (statementLike(value) && pureTarget(target)):
 				stmt(distribute(value, x -> mk(TBinop(OpAssign, target, x), target.etype, x.epos)), out);
 			case TReturn(v) if (v != null && statementLike(v)):
@@ -844,6 +844,8 @@ class Lower {
 				if (ts && r.stdExtern(c) && renamed(c)) o = any(o);
 				var n = staticName(modules, c, f);
 				stored(f, ts && !hasClassFieldFlag(f, CfPublic) && !visible(c, f, null) && !o.def.match(EAs(_)) ? ex(EFriend(o, n), p) : field(o, n, NStatic(c), p));
+			case TField(_, FEnum(en, ef)) if (ts && gadtCtor(en, ef) && !follow(ef.efType).match(TFun(_))):
+				any(enumValue(en, ef, e.etype, p));
 			case TField(_, FEnum(en, ef)):
 				enumValue(en, ef, e.etype, p);
 			// (Genjs's field of an enum value's index, which the std reads untyped: haxe.Serializer)
@@ -1032,7 +1034,8 @@ class Lower {
 			case [TField(x, f), []] if (fieldName(f) == "keyValueIterator" && dynamicIterator(x) && !f.match(FStatic(_) | FEnum(_))):
 				mkx(ECall(r.rt("getKeyValueIterator"), [expr(x)]));
 			case [TField(_, FEnum(en, ef)), _]:
-				mkx(ENew(field(r.type(TEnumDecl(en), p), ef.efName, NEnumCtor(en), p), values()));
+				var n = mkx(ENew(field(r.type(TEnumDecl(en), p), ef.efName, NEnumCtor(en), p), values()));
+				ts && gadtCtor(en, ef) ? any(n) : n;
 			case _:
 				var f = native(callee);
 				if (ts) f = typeArgs(f, callee);
@@ -1219,7 +1222,16 @@ class Lower {
 	function assignedValue(target:TExpr, value:TExpr):Ex {
 		var v = expr(value);
 		if (!ts) return v;
-		return Texpr.skip(target).eexpr.match(TTypeExpr(_)) ? any(v) : as(v, value.etype, target.etype);
+		return Texpr.skip(target).eexpr.match(TTypeExpr(_)) ? any(v) : valueAs(value, target.etype, v);
+	}
+
+	// (TypeScript) e's value where `to` is expected: as `as` has it; an untyped global's, or what it returns, cast where
+	// `to` isn't `any`: TypeScript has its own type for it (`setInterval`'s `Timeout`, node's, where Haxe has an Int)
+	function valueAs(e:TExpr, to:T, ?x:Ex):Ex {
+		if (x == null) x = expr(e);
+		if (!ts) return x;
+		var inner = Texpr.skip(e);
+		return inner.eexpr.match(TIdent(_) | TCall({eexpr: TIdent(_)}, _)) && !Casts.tsAny(to) && !x.def.match(ERaw(_)) ? any(x) : as(x, e.etype, to);
 	}
 
 	// an operand of arithmetic
@@ -1390,6 +1402,25 @@ class Lower {
 			out.push(a);
 		}
 		return out;
+	}
+
+	// (TypeScript) a GADT's constructor: one whose result fixes the enum's arguments (`IntLit(i:Int):Expr<Int>`), its
+	// value conditional in the enum's union (Ts.enumTypes), which TypeScript doesn't relate to the enum's parameters:
+	// cast, as a match's refined value is
+	static function gadtCtor(en:TEnum, ef:TEnumField):Bool {
+		function isParam(t:T, p:TypedTypeParam) return switch [t, p.ttpType] {
+			case [TInst(a, _), TInst(b, _)]: a == b;
+			case _: false;
+		}
+		var ret = switch follow(ef.efType) {
+			case TFun(s): s.ret;
+			case t: t;
+		}
+		return switch follow(ret) {
+			case TEnum(_, args): Lambda.exists([for (i in 0...args.length) i], i -> i < en.eParams.length && !isParam(args[i], en.eParams[i])
+					&& !Lambda.exists(ef.efParams.toArray(), p -> isParam(args[i], p)));
+			case _: false;
+		}
 	}
 
 	static function genericCtor(e:TExpr):Bool return switch e.eexpr {
