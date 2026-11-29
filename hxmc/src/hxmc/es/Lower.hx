@@ -891,6 +891,11 @@ class Lower {
 			// `x as unknown as T`; to a Null<T>, a T, as Haxe reads it)
 			case TCast(x, null) if (ts && Casts.thisCast(x.etype, e.etype) && Casts.need(x.etype, e.etype) && !Casts.isDynamic(e.etype)):
 				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
+			// (TypeScript: of a Dynamic local (which TypeScript may have narrowed: `x instanceof String`, a `String` object), or an
+			// abstract's over Dynamic or Any, to a type TypeScript can write: `x as unknown as T`, the type kept)
+			case TCast(x, null) if (ts && ((Casts.isDynamic(x.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) || Casts.overAny(x.etype))
+				&& !Casts.isDynamic(e.etype) && !Casts.tsAny(e.etype) && !Casts.mentionsMonoOrParam(e.etype)):
+				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
 			case TCast(x, null) if (ts):
 				(Casts.isDynamic(e.etype) && !Casts.isDynamic(x.etype)) || (Casts.isDynamic(x.etype) && !Casts.isDynamic(e.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) ? any(expr(x)) : as(expr(x), x.etype, e.etype);
 			case TParenthesis(x) | TMeta(_, x) | TCast(x, null): expr(x);

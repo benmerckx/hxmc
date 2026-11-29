@@ -73,11 +73,15 @@
 // (an abstract's value as its underlying type and back: the type kept)
 // ts output has: abstracts/Units.ts: let this1: string = (this1$ as unknown as string);
 // ts output has: abstracts/Units.ts: return (i as unknown as Id);
+// (a Dynamic value cast to a type: the type kept)
+// ts output has: Abstracts.ts: return (d as unknown as Id);
 import abstracts.Units;
 
 class Abstracts {
 	// (with null: compared as it is)
 	static function given(i:Null<Id>) return i != null;
+
+	static function fromDynamic(d:Dynamic):Id return cast d;
 
 	static function main() {
 		var m:Meters = 1500;
@@ -89,6 +93,6 @@ class Abstracts {
 		var code:Code = 3;
 		var p = new Pair("a", "b");
 		var f:Float = c;
-		trace(m.km(), f, t.upper(), i.toInt(), col.name(), p.first(), lv, code == Code.Ok, given(i));
+		trace(m.km(), f, t.upper(), i.toInt(), col.name(), p.first(), lv, code == Code.Ok, given(i), fromDynamic(1).toInt());
 	}
 }

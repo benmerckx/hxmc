@@ -174,6 +174,30 @@ class Casts {
 		}
 	}
 
+	// whether t is an abstract over Dynamic or Any (not Any itself)
+	public static function overAny(t:T):Bool return switch follow(t) {
+		case TAbstract({aPath: {pack: [], name: "Null"}}, [x]): overAny(x);
+		case TAbstract(a, _) if (!(a.aPath.pack.length == 0 && a.aPath.name == "Any")):
+			isDynamic(a.aThis) || follow(a.aThis).match(TAbstract({aPath: {pack: [], name: "Any"}}, _));
+		case _: false;
+	}
+
+	// whether t names a type parameter, an unbound monomorph or a structure (which a cast, written in the code, would
+	// name where TypeScript has no such type: an inlined function's type parameter, out of its scope)
+	public static function mentionsMonoOrParam(t:T, depth = 0):Bool {
+		if (depth > 6) return true;
+		return switch t {
+			case TMono(m) if (m.tmType == null): true;
+			case TMono(m): mentionsMonoOrParam(m.tmType, depth + 1);
+			case TLazy(l): mentionsMonoOrParam(lazyType(l), depth + 1);
+			case TInst({clKind: KTypeParameter(_)}, _): true;
+			case TInst(_, ps) | TEnum(_, ps) | TAbstract(_, ps) | TType(_, ps): Lambda.exists(ps.toArray(), p -> mentionsMonoOrParam(p, depth + 1));
+			case TFun(s): mentionsMonoOrParam(s.ret, depth + 1) || Lambda.exists(s.args.toArray(), a -> mentionsMonoOrParam(a.type, depth + 1));
+			case TAnon(_): true;
+			case _: false;
+		}
+	}
+
 	static function isNullAbstract(a:TAbstract):Bool return a.aPath.pack.length == 0 && a.aPath.name == "Null";
 
 	// an abstract's type's underlying type, of its arguments
