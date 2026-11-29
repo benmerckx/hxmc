@@ -69,9 +69,13 @@
 // ts output has: abstracts/Units.ts: new<T>(a: T, b: T): Pair<T> {
 // ts output lacks: abstracts/Units.ts: _hx_new
 // ts output lacks: abstracts/Units.ts: Color.Red =
+// ts output has: Abstracts.ts: return i != null;
 import abstracts.Units;
 
 class Abstracts {
+	// (with null: compared as it is)
+	static function given(i:Null<Id>) return i != null;
+
 	static function main() {
 		var m:Meters = 1500;
 		var c = new Celsius(20).warmer(1.5);
@@ -82,6 +86,6 @@ class Abstracts {
 		var code:Code = 3;
 		var p = new Pair("a", "b");
 		var f:Float = c;
-		trace(m.km(), f, t.upper(), i.toInt(), col.name(), p.first(), lv, code == Code.Ok);
+		trace(m.km(), f, t.upper(), i.toInt(), col.name(), p.first(), lv, code == Code.Ok, given(i));
 	}
 }

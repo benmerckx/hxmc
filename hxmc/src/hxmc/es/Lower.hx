@@ -812,6 +812,10 @@ class Lower {
 			case TBinop(OpBoolAnd, a, b) if (indexTest(a) != null):
 				var n = narrowing(a, () -> expr(b), null);
 				mkx(EBinary("&&", n.c, n.yes));
+			// (TypeScript: with null, which TypeScript compares anything with: as they are, without the casts Haxe's typer inserted,
+			// which do nothing there)
+			case TBinop(op = OpEq | OpNotEq, a, b) if (ts && (isNull(a) || isNull(b))):
+				mkx(EBinary(binop(op), expr(uncast(a)), expr(uncast(b))));
 			// (TypeScript: an enum value compared as `any` (TypeScript may have narrowed it); an operand of arithmetic
 			// not a number, untyped code's)
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts && (Casts.enumLike(a.etype) || Casts.enumLike(b.etype))):
@@ -1198,6 +1202,14 @@ class Lower {
 		return false;
 	}
 
+	static function isNull(e:TExpr):Bool return Texpr.skip(e).eexpr.match(TConst(TNull));
+
+	// e without the casts (unchecked), parentheses and metadata around it
+	static function uncast(e:TExpr):TExpr return switch e.eexpr {
+		case TCast(x, null) | TParenthesis(x) | TMeta(_, x): uncast(x);
+		case _: e;
+	}
+
 	// (TypeScript) a value no other is `==` to as TypeScript sees it: a new array, object, function or instance, NaN
 	static function fresh(x:Ex):Bool return switch x.def {
 		case EArray(_) | EObject(_) | EFn(_) | ENew(_, _): true;
@@ -1231,8 +1243,9 @@ class Lower {
 		return Texpr.skip(target).eexpr.match(TTypeExpr(_)) ? any(v) : valueAs(value, target.etype, null, v);
 	}
 
-	// (TypeScript) e's value where `to` is expected: as `as` has it, from `from` (e's type unless given); an untyped global's, or what it returns, cast where
-	// `to` isn't `any`: TypeScript has its own type for it (`setInterval`'s `Timeout`, node's, where Haxe has an Int)
+	// (TypeScript) e's value where `to` is expected: as `as` has it, from `from` (e's type unless given); an untyped
+	// global's, or what it returns, cast where `to` isn't `any`: TypeScript has its own type for it (`setInterval`'s
+	// `Timeout`, node's, where Haxe has an Int)
 	function valueAs(e:TExpr, to:T, ?from:T, ?x:Ex):Ex {
 		if (x == null) x = expr(e);
 		if (from == null) from = e.etype;
