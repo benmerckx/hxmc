@@ -1040,7 +1040,10 @@ s[3].y = 2;                                  // in place
   `Slice<S>` instead of `Array<S>`, `@:generic` or `inline` for generic
   code. The list and the reasons: [hxmc.md](hxmc.md#where-struct-values-are-boxed).
 - **Closures** may take and return struct values, but not capture a
-  struct local.
+  struct local. Function types that differ only in their structs
+  (`(o, CGSize) -> Void`, `(o, NSRange) -> Void`) are signatures of their
+  own: a signature's key names its structs after its letters
+  (`Program.sigKey`).
 - **Performance**: scalar replacement keeps struct math in registers;
   `acc = acc + d * 0.5` over three-double vectors is three `fadd`s.
 

@@ -105,7 +105,7 @@ class FnLower {
 	function erase(t:Ty):Ty
 		return switch t {
 			case TRef(RTag): TRef(RAny);
-			case TRef(RClos(s)) if (s.key.indexOf("t") >= 0): TRef(RClos(l.sig([for (a in s.args) erase(a)], erase(s.ret))));
+			case TRef(RClos(s)) if (Program.sigLetters(s.key).indexOf("t") >= 0): TRef(RClos(l.sig([for (a in s.args) erase(a)], erase(s.ret))));
 			case _: t;
 		}
 
