@@ -3000,6 +3000,12 @@ class Chunk {
 								: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
 								: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
 								: Lower.field(self, f.cfName, sns(c));
+							// (TypeScript: and its value, lowered as code outside the class: past `protected` too)
+							if (tsOut) v = lowerNow(l -> {
+								l.cls = null;
+								l.prepare(f.cfExpr);
+								l.expr(f.cfExpr);
+							});
 							(modules ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
 						} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(staticMember(c, f, v));
 						else later.push(staticMember(c, f, v));

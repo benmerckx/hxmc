@@ -8,7 +8,7 @@
 // ts output has: statics/Ping.ts: static #x_ready = false;
 // ts output lacks: statics/Holder.ts: #NULL
 // ts output has: statics/Holder.ts: static readonly NULL: Named;
-// ts output has: statics/Holder.ts: (Holder as any).NULL = new NullNamed();
+// ts output has: statics/Holder.ts: (Holder as any).NULL = Holder["make"]();
 // ts: // (readonly, though assigned after its class)
 // ts: // @ts-expect-error
 // ts: Holder.NULL = null;
