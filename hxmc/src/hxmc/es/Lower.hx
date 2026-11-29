@@ -821,9 +821,11 @@ class Lower {
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts && (Casts.enumLike(a.etype) || Casts.enumLike(b.etype))):
 				mkx(EBinary(binop(op), any(expr(a)), expr(b)));
 			// (TypeScript: operands it would call of no overlap, or one a literal array, object, function or NaN, compared as
-			// `any`, both: Haxe compares them)
+			// `any`, both: Haxe compares them; `this` with a value of a class extending its own, as its class: TypeScript's
+			// `this` is a type parameter, which no such value is, constrained to a class without the other's fields)
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts):
-				var x = expr(a), y = expr(b);
+				var x = thisOfSub(a, b) ? mkx(ECastTo(expr(a), a.etype)) : expr(a);
+				var y = thisOfSub(b, a) ? mkx(ECastTo(expr(b), b.etype)) : expr(b);
 				Casts.disjoint(a.etype, b.etype) || fresh(x) || fresh(y) || decidedTest(a, b) ? mkx(EBinary(binop(op), any(x), any(y))) : mkx(EBinary(binop(op), x, y));
 			case TBinop(op = OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor, a, b) if (ts):
 				mkx(EBinary(binop(op), num(a), num(b)));
@@ -1200,6 +1202,15 @@ class Lower {
 			case _:
 		}
 		return false;
+	}
+
+	// whether t is `this` and o of a class that extends this one's
+	static function thisOfSub(t:TExpr, o:TExpr):Bool {
+		if (!Texpr.skip(t).eexpr.match(TConst(TThis))) return false;
+		return switch [follow(t.etype), follow(o.etype)] {
+			case [TInst(c, _), TInst(s, _)]: s != c && extendsClass(s, c);
+			case _: false;
+		}
 	}
 
 	static function isNull(e:TExpr):Bool return Texpr.skip(e).eexpr.match(TConst(TNull));
