@@ -885,7 +885,11 @@ tag first, then through the box as Dynamic's conversions do.
   converts the result or the arguments as it calls (`Ir.anonAlternatives`,
   `MemLower.callAnon`); the slow path roots the references and words it
   passes in pushed slots (`hx_anon_call_slow_r`), since the runtime
-  allocates before it has read them all.
+  allocates before it has read them all. It boxes what it passes, which a
+  struct value is not: a function taking or returning one is read as the
+  field (a closure, or the class's method bound by `hx_anon_get_slow`, of
+  the method table's signature, without the result's address) and called
+  as a closure.
 - **The build checks** every function's final IR for a word reaching
   Dynamic, a number, a structure's field or the runtime's arguments without
   a conversion (`hxmc.ir.TagCheck`): a missed boundary fails the build,
