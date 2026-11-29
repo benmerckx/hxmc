@@ -244,6 +244,21 @@ class Lower {
 
 	// a condition, what follows where it holds (`yes`) and where not (`no`), each knowing what it established
 	function narrowing<R>(c:TExpr, yes:Void->R, no:Null<Void->R>):{c:Ex, yes:R, no:Null<R>} {
+		// (TypeScript: a field tested against a constant, which TypeScript has as that value where the test holds: decided
+		// there, as a switch's case decides it)
+		var key = ts ? switch Texpr.skip(c).eexpr {
+			case TBinop(OpEq, x, {eexpr: TConst(_)}) | TBinop(OpEq, {eexpr: TConst(_)}, x): fieldKey(x);
+			case _: null;
+		} : null;
+		if (key != null && !decided.exists(key)) {
+			var then = yes;
+			yes = () -> {
+				decided.set(key, true);
+				var r = then();
+				decided.remove(key);
+				r;
+			}
+		}
 		var t = indexTest(c);
 		if (t == null || dead.exists(t.v.vId)) return {c: expr(c), yes: yes(), no: no == null ? null : no()};
 		var set = possibleOf(t.v);
@@ -541,6 +556,7 @@ class Lower {
 	static function fieldKey(e:TExpr):Null<String> return switch Texpr.skip(e).eexpr {
 		case TField(x, f): switch Texpr.skip(x).eexpr {
 				case TLocal(v): v.vId + "." + fieldName(f);
+				case TConst(TThis): "this." + fieldName(f);
 				case _: null;
 			}
 		case _: null;
@@ -578,6 +594,11 @@ class Lower {
 			member(r.abstractValue(enumOf, p.epos), Casts.enumName(enumOf, p)) else expr(p);
 		// (on another branded abstract's value, whose cases are its literals: as `any`, which they compare with)
 		if (ts && enumOf == null && Casts.literalCast(sw.switchSubject.etype) && !on.def.match(EAs(_))) on = ex(EAs(on));
+		// (on a field an enclosing case decided (the code changed it since: a method call), which TypeScript still has as that
+		// case's value: as `any`)
+		var key = ts ? fieldKey(sw.switchSubject) : null;
+		var wasDecided = key != null && decided.exists(key);
+		if (wasDecided) on = any(on);
 		// (on an enum's index: the constructors' names beside their indexes)
 		var names:Null<Array<String>> = switch Texpr.skip(sw.switchSubject).eexpr {
 			case TEnumIndex(x):
@@ -593,8 +614,6 @@ class Lower {
 				}
 			case _: null;
 		}
-		var key = ts ? fieldKey(sw.switchSubject) : null;
-		var wasDecided = key != null && decided.exists(key);
 		var cases:Array<Case> = [];
 		for (c in sw.switchCases) {
 			if (key != null) decided.set(key, true);
