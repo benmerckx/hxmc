@@ -27,7 +27,32 @@ enum Expr<T> {
 	If<T>(c:Expr<Bool>, a:Expr<T>, b:Expr<T>):Expr<T>;
 }
 
+// (a GADT of generic code, as tink_streams has one: its values where the enum's parameters are the function's, a refined
+// one passed on)
+enum Step<Item, Quality> {
+	Link(value:Item, next:() -> Step<Item, Quality>);
+	Fail(e:String):Step<Item, String>;
+	End;
+}
+
 class Enums {
+	static function steps<Item, Q>(items:Array<Item>, i:Int):Step<Item, Q>
+		return i < items.length ? Link(items[i], () -> steps(items, i + 1)) : End;
+
+	static function forward<Item, Q>(s:Step<Item, Q>, cb:Step<Item, Q>->Void)
+		switch s {
+			case Fail(e): cb(Fail(e + "!"));
+			case End: cb(End);
+			case Link(v, next): cb(Link(v, next));
+		}
+
+	static function walk<Item, Q>(s:Step<Item, Q>):String
+		return switch s {
+			case Link(v, next): v + " " + walk(next());
+			case Fail(e): "fail " + e;
+			case End: "end";
+		}
+
 	static function sum(t:Tree<Int>):Int
 		return switch t {
 			case Leaf(v): v;
@@ -58,6 +83,8 @@ class Enums {
 		trace(Type.enumEq(Type.typeof(Rgb(1, 2, 3)), TEnum(Color)), Type.resolveEnum("Color") == Color);
 		trace(sum(Node(Leaf(1), Node(Leaf(2), Empty))), [1, 2].map(Leaf), [Red, Green].map(Type.enumIndex));
 		trace(eval(If(BoolLit(false), IntLit(1), IntLit(2))));
+		forward(steps([1, 2], 0), s -> trace(walk(s)));
+		forward((Fail("no") : Step<Int, String>), s -> trace(walk(s)));
 		var s = new haxe.Serializer();
 		s.serialize(Node(Leaf(1), Leaf(2)));
 		s.serialize(Named("z"));

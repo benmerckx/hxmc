@@ -311,7 +311,17 @@ enum as Haxe declares it, its constructors in order (`readonly Red: Color`,
 `readonly Rgb: new (r: number, ...) => Color`, a GADT's result); the enum's type
 is the union of its constructors' interfaces (`export declare namespace Color {
 interface Rgb extends EnumValue { readonly [index]: 2; readonly r: number; ... }
-}`), generic as the enum is. A match narrows on `v[index]` (`index` a binding
+}`), generic as the enum is.
+
+A GADT's constructor whose result fixes the enum's arguments
+(`Fail(e):Step<Item, Error>`) is conditional in the union (`[Quality] extends
+[Error] ? Step.Fail<Item, Quality> : never`). TypeScript can't match that against
+generic code's own parameters, so these values are cast, like values a Haxe
+`switch` has refined. With `any` arguments the condition is both true and false,
+so `Step<any, any>` would include `Fail` too, and generic code's `Step<Item, Q>`
+wouldn't accept it. That's why a nullary value of such an enum is typed as the
+union of its other members (`readonly End: Step.Link<any, any> | Step.End<any,
+any>`). A match narrows on `v[index]` (`index` a binding
 of its own, `_hx.ts`'s: TypeScript narrows by an identifier's unique symbol
 only), reads the arguments by name where it narrowed (else `(v as any).r`), and
 a `switch` over them is exhaustive. Why this shape: `new` of a plain function is
@@ -489,9 +499,23 @@ and the classes moved.
 Included files (`--macro includeFile`) run first, as they are, in `_hx_include.js`,
 which the entry imports before anything else; what they declare at their top
 level is made global. An extern's `@:jsRequire` is an import of its module (a
-`require` in `es`). `@:expose` puts the path on the global object
-(`$hx.expose`). A module's variable assigned from another module fails: an
-import is read-only.
+`require` in `es`), as genes does it:
+
+- `@:jsRequire("m", "default")`: `import X from "m"`, the default export.
+- `@:jsRequire("m", "Name")`: `import { Name as X } from "m"`, a named export.
+  `"Name.Sub"` imports `Name` and reads `Sub` from it.
+- `@:jsRequire("m")`: `import * as X from "m"` where the extern stands for the
+  module's exports (an enum abstract, or a class with only static fields);
+  otherwise the default import.
+
+For a CommonJS module, node gives the default import as `module.exports`, and
+gives named imports only for exports it can find statically (`exports.Name =
+...`). A property added to `module.exports` some other way needs the default
+import.
+
+`@:expose` puts the path on the global object (`$hx.expose`), for classes, their
+statics and module-level fields (at `pack.Module.field`, as Genjs does). A
+module's variable assigned from another module fails: an import is read-only.
 
 ### TypeScript
 

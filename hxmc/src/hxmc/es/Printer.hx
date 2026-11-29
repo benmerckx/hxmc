@@ -576,9 +576,11 @@ class Printer {
 				var params = s.pattern == "" ? [] : [new Sym(SLocal, s.pattern)];
 				s.load + ".then(" + fn({params: params, rest: false, arrow: true, body: f.body, contextual: true}) + ")";
 			// (TypeScript: untyped code's path, its members unchecked, as Haxe has them: `Error.prepareStackTrace`, V8's)
+			// (its head a meta-property, `import.meta`, `new.target`: not a value without its member)
 			case ERaw([RText(s)]) if (types != null && s.indexOf(".") > 0 && isPath(s) && !StringTools.startsWith(s, "$hx.")):
 				var i = s.indexOf(".");
-				"(" + s.substr(0, i) + " as any)" + s.substr(i);
+				if (StringTools.startsWith(s, "import.meta") || StringTools.startsWith(s, "new.target")) i = s.indexOf(".", i + 1);
+				i < 0 ? s : "(" + s.substr(0, i) + " as any)" + s.substr(i);
 			case ERaw(parts):
 				var b = new StringBuf();
 				for (i in 0...parts.length) switch parts[i] {
