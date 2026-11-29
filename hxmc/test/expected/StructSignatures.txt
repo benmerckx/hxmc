@@ -1,0 +1,10 @@
+exit 0
+StructSignatures.hx:63: view size 1x2
+StructSignatures.hx:64: view range 3+4
+StructSignatures.hx:70: 5x6, 8
+StructSignatures.hx:73: 6x6, 3x-3
+StructSignatures.hx:63: view size 9x10
+StructSignatures.hx:64: view range 11+12
+StructSignatures.hx:63: view size 13x14
+StructSignatures.hx:64: view range 15+16
+StructSignatures.hx:88: 4x4, 5x-5
