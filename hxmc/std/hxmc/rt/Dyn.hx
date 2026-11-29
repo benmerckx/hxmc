@@ -365,9 +365,16 @@ class Dyn {
 	// conversion: an argument it takes as a word, given a reference; a
 	// result it returns as a reference, read as a word. A function of the
 	// program's types read where it is generic: Array<Lexer->T>'s elements)
+	// Every read of a closure from an Array<T -> U> comes through here, so
+	// the result is cached: rt_sig_hits[s] holds the last key that matched
+	// signature s. The key is always a string literal (FnLower.coerce), which
+	// is allocated statically and never freed (nothing is unloaded), so the
+	// same address always means the same key.
 	@:hxmc.unsafe(gc) @:hxmc.host("hx_clos_of_sig") static function closOfSig(c:Dynamic, key:String):Dynamic {
 		var s = closureSig(c);
 		if (s < 0) return null;
+		var hit = Mem.sym("rt_sig_hits").add(8 * s), a = Mem.addr(key);
+		if (Mem.getPtr(hit, 0) == a) return c;
 		var k = Mem.getPtr(Mem.sym("rt_sig_keys"), 8 * s);
 		var n = key.length;
 		var ret = false;
@@ -376,7 +383,9 @@ class Dyn {
 			if (x == "_".code) ret = true;
 			if (x != y && !(ret ? x == "p".code && y == "t".code : x == "t".code && y == "p".code)) return null;
 		}
-		return Mem.getU8At(k, 0, n) == 0 ? c : null;
+		if (Mem.getU8At(k, 0, n) != 0) return null;
+		Mem.setPtr(hit, 0, a);
+		return c;
 	}
 
 	// the argument count of signature s: the characters of its key before '_'
