@@ -246,8 +246,6 @@ class DataGen {
 		for (k in keys)
 			ptrSym(data, k);
 		data.buf.zeros(8 * spareSigs);
-		// (per signature: the last key hxmc.rt.Dyn.closOfSig matched to it)
-		bssGlobal("rt_sig_hits", 8 * (p.sigs.length + spareSigs), 8);
 		int32Global("rt_nsigs", p.sigs.length);
 		begin(data, "rt_bound_tramps", 8, true);
 		for (s in p.sigs)
