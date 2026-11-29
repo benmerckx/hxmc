@@ -1181,7 +1181,7 @@ class Chunk {
 		var self = new Sym(SLocal, p0.hint + "$");
 		self.type = TAbstract(a, haxe.ds.Vector.fromArrayCopy([for (p in a.aParams) p.ttpType]));
 		l.params[0] = self;
-		l.body.unshift(st(SVar(VLet, [{name: p0, init: ex(EAs(ex(EId(self))))}])));
+		l.body.unshift(st(SVar(VLet, [{name: p0, init: p0.type != null ? ex(EReinterpret(ex(EId(self)), p0.type)) : ex(EAs(ex(EId(self))))}])));
 	}
 
 	// (TypeScript) a function of any arguments, returning anything: one of several signatures, a constructor in two

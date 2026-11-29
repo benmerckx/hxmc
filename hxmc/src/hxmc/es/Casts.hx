@@ -143,6 +143,39 @@ class Casts {
 
 	public static function isThis(a:TAbstract, t:T):Bool return core.TUnification.fastEq(follow(t), follow(a.aThis));
 
+	// whether a cast goes between an abstract and its underlying type, either way (an inlined abstract method's `this`); Null<T>
+	// and T alike, the same class over other arguments alike (an inlined generic function's, whose type parameter stays)
+	public static function thisCast(from:T, to:T):Bool {
+		function bare(t:T):T return switch follow(t) {
+			case TAbstract({aPath: {pack: [], name: "Null"}}, [x]): bare(x);
+			case x: x;
+		}
+		function same(a:T, b:T):Bool return core.TUnification.fastEq(bare(a), bare(b)) || switch [bare(a), bare(b)] {
+			case [TInst(c, _), TInst(d, _)]: c == d;
+			case [TAbstract(x, _), TAbstract(y, _)]: x == y;
+			case _: false;
+		}
+		// (an abstract of an underlying type: not a core type, Int or Null's)
+		function abs(t:T) return switch bare(t) {
+			case TAbstract(a, _): !core.Meta.has(core.Meta.CoreType, a.aMeta);
+			case _: false;
+		}
+		return (abs(from) && same(underlying(from), to)) || (abs(to) && same(underlying(to), from));
+	}
+
+	// whether Haxe takes a value of `from` where `to` is without a cast in the code: an abstract's value as its underlying type
+	// where it is `to` it, or the other way where it is `from` it (the cast Haxe's typer inserts, `@:forward`'s)
+	public static function implicitThis(from:T, to:T):Bool {
+		inline function same(a:T, b:T) return core.TUnification.fastEq(follow(a), follow(b));
+		return switch [follow(from), follow(to)] {
+			case [TAbstract(a, _), _] if (!isNullAbstract(a) && toThis(a) && same(underlying(from), to)): true;
+			case [_, TAbstract(b, _)] if (!isNullAbstract(b) && fromThis(b) && same(underlying(to), from)): true;
+			case _: false;
+		}
+	}
+
+	static function isNullAbstract(a:TAbstract):Bool return a.aPath.pack.length == 0 && a.aPath.name == "Null";
+
 	// an abstract's type's underlying type, of its arguments
 	public static function underlying(t:T):T return switch follow(t) {
 		case TAbstract({aPath: {pack: [], name: "Null"}}, [p]): underlying(p);

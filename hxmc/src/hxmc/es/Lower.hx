@@ -828,8 +828,8 @@ class Lower {
 			// `any`, both: Haxe compares them; `this` with a value of a class extending its own, as its class: TypeScript's
 			// `this` is a type parameter, which no such value is, constrained to a class without the other's fields)
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts):
-				var x = thisOfSub(a, b) ? mkx(ECastTo(expr(a), a.etype)) : expr(a);
-				var y = thisOfSub(b, a) ? mkx(ECastTo(expr(b), b.etype)) : expr(b);
+				var x = thisOfSub(a, b) ? mkx(ECastTo(expr(a), a.etype)) : operand(a);
+				var y = thisOfSub(b, a) ? mkx(ECastTo(expr(b), b.etype)) : operand(b);
 				Casts.disjoint(a.etype, b.etype) || fresh(x) || fresh(y) || decidedTest(a, b) ? mkx(EBinary(binop(op), any(x), any(y))) : mkx(EBinary(binop(op), x, y));
 			case TBinop(op = OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor, a, b) if (ts):
 				mkx(EBinary(binop(op), num(a), num(b)));
@@ -887,6 +887,10 @@ class Lower {
 				}
 			case TTypeExpr(t): r.type(t, p);
 			// (TypeScript: and a Dynamic local, which it may have narrowed (`x instanceof String`: a `String` object), as `any`)
+			// (TypeScript: between an abstract and its underlying type, where TypeScript needs a cast, the type kept:
+			// `x as unknown as T`; to a Null<T>, a T, as Haxe reads it)
+			case TCast(x, null) if (ts && Casts.thisCast(x.etype, e.etype) && Casts.need(x.etype, e.etype) && !Casts.isDynamic(e.etype)):
+				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
 			case TCast(x, null) if (ts):
 				(Casts.isDynamic(e.etype) && !Casts.isDynamic(x.etype)) || (Casts.isDynamic(x.etype) && !Casts.isDynamic(e.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) ? any(expr(x)) : as(expr(x), x.etype, e.etype);
 			case TParenthesis(x) | TMeta(_, x) | TCast(x, null): expr(x);
@@ -1181,7 +1185,18 @@ class Lower {
 
 	// (TypeScript) what JavaScript does something with (indexes, calls, computes with, iterates, reads a field of): an opaque
 	// abstract's value as `any` (Casts.opaque)
-	function native(e:TExpr):Ex return ts && Casts.opaque(e.etype) ? any(expr(e)) : expr(e);
+	function native(e:TExpr):Ex {
+		if (!ts || !Casts.opaque(e.etype)) return expr(e);
+		// (as its underlying type, which TypeScript keeps: `x as unknown as Array<T>`)
+		var u = Casts.underlying(e.etype);
+		return Casts.isDynamic(u) ? any(expr(e)) : ex(EReinterpret(expr(e), withoutNull(u)), e.epos);
+	}
+
+	// Null<T>'s T, as Haxe reads one where it takes the other
+	static function withoutNull(t:T):T return switch t {
+		case TAbstract({aPath: {pack: [], name: "Null"}}, [x]): x;
+		case t: t;
+	}
 
 	// x, where Haxe has it as a `from` and a `to` is expected
 	function as(x:Ex, from:T, to:T):Ex return ts && (Casts.need(from, to) || extraLiteral(x, to) || (literal(x) && Casts.literalCast(to))) ? any(x) : x;
@@ -1206,6 +1221,14 @@ class Lower {
 			case _:
 		}
 		return false;
+	}
+
+	// (TypeScript) an operand of `==`: an abstract's value cast to its underlying type as that type (`x as unknown as T`), which
+	// TypeScript compares with another abstract's of the same type (two brands: no overlap, it says)
+	function operand(e:TExpr):Ex return switch e.eexpr {
+		case TCast(x, null) if (Casts.thisCast(x.etype, e.etype) && !Casts.isDynamic(e.etype)):
+			ex(EReinterpret(expr(x), withoutNull(e.etype)), e.epos);
+		case _: expr(e);
 	}
 
 	// whether t is `this` and o of a class that extends this one's
@@ -1308,15 +1331,22 @@ class Lower {
 
 	// the object of a field access: `any` where TypeScript would not have the field Haxe reads
 	function fieldObject(x:TExpr, f:TFieldAccess):Ex {
+		// (TypeScript: an abstract's value read as its underlying type's (`@:forward`'s), through the cast Haxe's typer inserted:
+		// no cast, where TypeScript has the abstract's type as the underlying one too)
+		switch x.eexpr {
+			case TCast(y, null) if (ts && Casts.implicitThis(y.etype, x.etype) && !Casts.need(y.etype, x.etype)): x = y;
+			case _:
+		}
 		var o = native(x);
 		if (!ts) return o;
-		// (casts in a row, an inlined abstract's `this`: TypeScript has what the innermost one has)
+		// (casts in a row, an inlined abstract's `this`: TypeScript has what the innermost one has, but where the outermost
+		// keeps its type)
 		var inner = x;
 		while (inner.eexpr.match(TCast(_, null) | TMeta(_, _) | TParenthesis(_))) inner = switch inner.eexpr {
 			case TCast(y, _) | TMeta(_, y) | TParenthesis(y): y;
 			case _: inner;
 		}
-		if (inner != x && ((Casts.isDynamic(x.etype) && !Casts.isDynamic(inner.etype)) || Casts.need(inner.etype, x.etype))) return any(o);
+		if (inner != x && !o.def.match(EReinterpret(_, _) | ECastTo(_, _)) && ((Casts.isDynamic(x.etype) && !Casts.isDynamic(inner.etype)) || Casts.need(inner.etype, x.etype))) return any(o);
 		// (of an untyped global name: TypeScript has its own type for it, or none)
 		if (inner.eexpr.match(TIdent(_))) return any(o);
 		// (of untyped code's value, Dynamic to Haxe: TypeScript has its own type for it, `window`'s)

@@ -70,6 +70,9 @@
 // ts output lacks: abstracts/Units.ts: _hx_new
 // ts output lacks: abstracts/Units.ts: Color.Red =
 // ts output has: Abstracts.ts: return i != null;
+// (an abstract's value as its underlying type and back: the type kept)
+// ts output has: abstracts/Units.ts: let this1: string = (this1$ as unknown as string);
+// ts output has: abstracts/Units.ts: return (i as unknown as Id);
 import abstracts.Units;
 
 class Abstracts {

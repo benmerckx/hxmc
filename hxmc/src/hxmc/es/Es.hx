@@ -117,6 +117,9 @@ enum ExDef {
 	EAs(x:Ex);
 	// (TypeScript) `x as <type>`, of a Haxe type, where TypeScript takes the value as one; x in JavaScript
 	ECastTo(x:Ex, t:T);
+	// (TypeScript) `x as unknown as <type>`, of a Haxe type: an abstract's value as its underlying type, or the other way;
+	// x in JavaScript
+	EReinterpret(x:Ex, t:T);
 	// (TypeScript) `x as <type>`, of a type as its text (`const`: `as const`); x in JavaScript
 	EAsType(x:Ex, type:String);
 	// (TypeScript) a generic function or class with its type arguments, as Haxe inferred them (`f<A>`)
