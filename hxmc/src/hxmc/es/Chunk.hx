@@ -1466,13 +1466,22 @@ class Chunk {
 			if (i != null) out.set(i.index, (owners.length > 0 && owners[owners.length - 1] != path) || out.get(i.index) == true);
 		}
 		var walk:(TExpr, Bool) -> Void = null;
-		function field(cf:TClassField, c:TClass) {
+		// (TypeScript: how deep in functions the walk is: Lower names an enum abstract's value by its object there only)
+		var inFn = 0;
+		function body(e:TExpr) {
+			inFn++;
+			walk(e, true);
+			inFn--;
+		}
+		function field(cf:TClassField, c:TClass, instance = false) {
 			if (seen.exists(cf)) return;
 			seen.set(cf, true);
 			owners.push(dot(c.clPath));
 			switch cf.cfExpr {
 				case null:
-				case {eexpr: TFunction(f)}: walk(f.tfExpr, true);
+				case {eexpr: TFunction(f)}: body(f.tfExpr);
+				// (an instance field's value: the constructor's code)
+				case e if (instance): body(e);
 				case e: walk(e, true);
 			}
 			owners.pop();
@@ -1484,7 +1493,7 @@ class Chunk {
 				// (filters.ES6Ctors: the constructor's code in a method, which it calls untyped)
 				var moved = Lambda.find(c.clFields, x -> x.cfName == "_hx_constructor");
 				if (moved != null) field(moved, c);
-				for (f in c.clFields) if (f.cfExpr != null && !f.cfKind.match(Method(_))) field(f, c);
+				for (f in c.clFields) if (f.cfExpr != null && !f.cfKind.match(Method(_))) field(f, c, true);
 				c = c.clSuper == null ? null : c.clSuper.cls;
 			}
 		}
@@ -1512,9 +1521,17 @@ class Chunk {
 		walk = (e, runs) -> {
 			// (a split's call: its code runs once its file is loaded, later)
 			if (splitCalls.exists(e)) return;
+			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
+			// object's class)
+			if (tsOut && inFn > 0) switch e.eexpr {
+				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
+					var a = Casts.enumOfValue(e.etype);
+					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
+				case _:
+			}
 			switch e.eexpr {
 				case TFunction(f):
-					if (runs) walk(f.tfExpr, true);
+					if (runs) body(f.tfExpr);
 					return;
 				// (what runs, in parentheses: runs)
 				case TParenthesis(x) | TMeta(_, x) | TCast(x, _):
@@ -1522,7 +1539,7 @@ class Chunk {
 					return;
 				// (a local function: called where it is, most likely)
 				case TVar(_, {eexpr: TFunction(f)}):
-					walk(f.tfExpr, true);
+					body(f.tfExpr);
 					return;
 				case TCall(f, args):
 					walk(f, true);
@@ -2940,6 +2957,15 @@ class Chunk {
 				for (s in code) after.push(s);
 			} else body.statements(code);
 		}
+		// (modules: the values of the file's enum abstracts of no implementation, `export const A = { X: ..., Y: ... } as const`): first, literals only, which
+		// the file's code may name as it loads (TypeScript: Lower names an inlined value by its object)
+		for (a in enumObjects) {
+			var x = abstractTypes.get(a);
+			if (x.file != file.id) continue;
+			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
+			body.statement(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
+			body.blank();
+		}
 		// (the interfaces first: their values are what classes list)
 		var anyInterface = false;
 		if (runtimeInterfaces) for (item in file.items) switch item.t {
@@ -3088,14 +3114,6 @@ class Chunk {
 					if (resolveEnum) body.statement(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 				case _:
 			}
-			body.blank();
-		}
-		// (modules: the values of the file's enum abstracts of no implementation, `export const A = { X: ..., Y: ... } as const`)
-		for (a in enumObjects) {
-			var x = abstractTypes.get(a);
-			if (x.file != file.id) continue;
-			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
-			body.statement(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
 			body.blank();
 		}
 		if (after.length > 0 || deferredStatics.length > 0 || exposed.length > 0) {

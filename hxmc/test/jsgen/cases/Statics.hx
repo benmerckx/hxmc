@@ -9,6 +9,8 @@
 // ts output lacks: statics/Holder.ts: #NULL
 // ts output has: statics/Holder.ts: static readonly NULL: Named;
 // ts output has: statics/Holder.ts: (Holder as any).NULL = Holder["make"]();
+// ts output has: statics/Modes.ts: return Mode.On;
+// ts output has: statics/Modes.ts: (Levels as any).start = Levels["pick"]();
 // ts: // (readonly, though assigned after its class)
 // ts: // @ts-expect-error
 // ts: Holder.NULL = null;
@@ -17,6 +19,6 @@
 // ts: const c: number = Scale.room();
 class Statics {
 	static function main() {
-		trace(statics.Scale.room(), statics.Ping.x, statics.Pong.y, statics.Holder.NULL.name());
+		trace(statics.Scale.room(), statics.Ping.x, statics.Pong.y, statics.Holder.NULL.name(), statics.Modes.current, statics.Modes.Levels.start, (statics.Modes.Level.High : statics.Modes.Level).down());
 	}
 }

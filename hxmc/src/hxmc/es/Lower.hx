@@ -782,6 +782,10 @@ class Lower {
 		if (s != null) return splitCall(s, p);
 		if (statementLike(e)) return statementValue(e);
 		return switch e.eexpr {
+			// (TypeScript: an enum abstract's value Haxe inlined, by its name, `A.X`, as switch cases have it; in a function's code
+			// only: where a module's code runs as it loads, it may run before the abstract's object is declared)
+			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null) if (ts && depth > 0 && enumNamed(e) != null):
+				member(r.abstractValue(Casts.enumOfValue(e.etype), e.epos), enumNamed(e));
 			// (TypeScript: a literal Haxe types as a branded abstract, in its code: as `any`, it has not the brand)
 			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TObjectDecl(_) | TArrayDecl(_)
 				| TBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor, _, _) | TUnop(Neg | NegBits, _, _)
@@ -1211,6 +1215,12 @@ class Lower {
 			case [TInst(c, _), TInst(s, _)]: s != c && extendsClass(s, c);
 			case _: false;
 		}
+	}
+
+	// (TypeScript) the name of the enum abstract's value e is, if it is one
+	static function enumNamed(e:TExpr):Null<String> {
+		var a = Casts.enumOfValue(e.etype);
+		return a == null ? null : Casts.enumName(a, e);
 	}
 
 	static function isNull(e:TExpr):Bool return Texpr.skip(e).eexpr.match(TConst(TNull));

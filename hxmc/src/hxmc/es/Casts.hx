@@ -201,6 +201,12 @@ class Casts {
 		case _: null;
 	}
 
+	// (TypeScript) the enum abstract a value of t is one of, of any representation: an inlined value printed by its name (`A.X`)
+	public static function enumOfValue(t:T):Null<TAbstract> return switch kind(t) {
+		case KAbstract(a) if (enumRep(a) != null): a;
+		case _: null;
+	}
+
 	// the name of the enum abstract's value a case's pattern is, if it is one
 	public static function enumName(a:TAbstract, p:TExpr):Null<String> {
 		var c = constOf(p);
