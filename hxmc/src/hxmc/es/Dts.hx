@@ -197,12 +197,19 @@ class Dts {
 
 	static function safeName(n:String):String return n == "" || Genjs.isKeyword(n) || hxmc.es.Es.EsTools.RESERVED.exists(n) || !Genjs.validJsIdent(n) ? "_" + n.replace("$", "_") : n;
 
+	// whether Haxe bound m to the structure of the fields code read off it, m being free
+	static function openStructure(m:core.TType.TMono):Bool {
+		for (x in m.tmModifiers) if (x.match(MOpenStructure)) return true;
+		return false;
+	}
+
 	public static function type(t:T, ref:ModuleType->Null<String>, scope:Array<String>, depth = 0):String {
 		if (depth > 20) return "any";
 		inline function sub(t) return type(t, ref, scope, depth + 1);
 		return switch t {
-			// (one bound to a structure: of the fields untyped code reads, no type)
-			case TMono(m): m.tmType == null || follow(m.tmType).match(TAnon(_)) ? "any" : sub(m.tmType);
+			// (a free one, or one Haxe bound to the structure of the fields code read off it (an open structure, a free one's
+			// guess), no type; any other, its type)
+			case TMono(m): m.tmType == null || openStructure(m) ? "any" : sub(m.tmType);
 			case TLazy(l): sub(lazyType(l));
 			case TDynamic(_): "any";
 			// (what the code iterates with $getIterator: an array too)
