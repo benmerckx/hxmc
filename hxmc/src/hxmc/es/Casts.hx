@@ -198,6 +198,17 @@ class Casts {
 		}
 	}
 
+	// whether a and b are classes (not interfaces) of which one extends the other
+	public static function relatedClasses(a:T, b:T):Bool {
+		function cls(t:T):Null<TClass> return switch follow(t) {
+			case TAbstract({aPath: {pack: [], name: "Null"}}, [x]): cls(x);
+			case TInst(c, _) if (!hasClassFlag(c, CInterface) && c.clKind.match(KNormal)): c;
+			case _: null;
+		}
+		var x = cls(a), y = cls(b);
+		return x != null && y != null && x != y && (extendsClass(x, y) || extendsClass(y, x));
+	}
+
 	static function isNullAbstract(a:TAbstract):Bool return a.aPath.pack.length == 0 && a.aPath.name == "Null";
 
 	// an abstract's type's underlying type, of its arguments

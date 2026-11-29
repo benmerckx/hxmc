@@ -896,6 +896,10 @@ class Lower {
 			case TCast(x, null) if (ts && ((Casts.isDynamic(x.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) || Casts.overAny(x.etype))
 				&& !Casts.isDynamic(e.etype) && !Casts.tsAny(e.etype) && !Casts.mentionsMonoOrParam(e.etype)):
 				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
+			// (TypeScript: a downcast, between classes of which one extends the other, the type kept: `x as C`; `this` as unknown
+			// first, TypeScript's `this` being a type parameter)
+			case TCast(x, null) if (ts && Casts.relatedClasses(x.etype, e.etype) && Casts.need(x.etype, e.etype) && !Casts.mentionsMonoOrParam(e.etype)):
+				Texpr.skip(x).eexpr.match(TConst(TThis)) ? mkx(EReinterpret(expr(x), withoutNull(e.etype))) : mkx(ECastTo(expr(x), withoutNull(e.etype)));
 			case TCast(x, null) if (ts):
 				(Casts.isDynamic(e.etype) && !Casts.isDynamic(x.etype)) || (Casts.isDynamic(x.etype) && !Casts.isDynamic(e.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) ? any(expr(x)) : as(expr(x), x.etype, e.etype);
 			case TParenthesis(x) | TMeta(_, x) | TCast(x, null): expr(x);
