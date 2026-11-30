@@ -198,7 +198,7 @@ class Dts {
 	static function safeName(n:String):String return n == "" || Genjs.isKeyword(n) || hxmc.es.Es.EsTools.RESERVED.exists(n) || !Genjs.validJsIdent(n) ? "_" + n.replace("$", "_") : n;
 
 	// whether Haxe bound m to the structure of the fields code read off it, m being free
-	static function openStructure(m:core.TType.TMono):Bool {
+	public static function openStructure(m:core.TType.TMono):Bool {
 		for (x in m.tmModifiers) if (x.match(MOpenStructure)) return true;
 		return false;
 	}

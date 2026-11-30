@@ -373,10 +373,8 @@ class Casts {
 		if (depth > 20) return KAny;
 		inline function sub(t:T) return kind(t, depth + 1);
 		return switch t {
-			case TMono(m): m.tmType == null ? KAny : switch follow(m.tmType) {
-					case TAnon(_): KAny;
-					case t: sub(t);
-				}
+			// (as Dts types it: a free one, or one bound by field accesses, an open structure, `any`)
+			case TMono(m): m.tmType == null || Dts.openStructure(m) ? KAny : sub(m.tmType);
 			case TLazy(l): sub(lazyType(l));
 			case TDynamic(_): KAny;
 			case TType(_, _): sub(follow(t));

@@ -2906,7 +2906,8 @@ class Chunk {
 				parts = [[for (f in Casts.enumFields(a)) "typeof $" + name + "." + f.name].join(" | ")];
 				if (from) parts.push(v);
 		}
-		for (f in a.aFrom) if (!Casts.isThis(a, f)) parts.push(type(f, scope));
+		// (but itself, with other type arguments (`from E<B, A>`): a type alias names itself only where TypeScript defers it)
+		for (f in a.aFrom) if (!Casts.isThis(a, f) && !follow(f).match(TAbstract(_ == a => true, _))) parts.push(type(f, scope));
 		return {
 			decl: params(a.aParams) + " = " + [for (p in parts) parts.length > 1 && p.indexOf("=>") >= 0 ? "(" + p + ")" : p].join(" | ") + ";",
 			branded: rep == null && !(to && from) || rep == ELiterals && !(to && from),
