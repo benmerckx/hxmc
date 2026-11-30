@@ -247,7 +247,7 @@ class ModuleOrder {
 		}
 		var own = chunk.files[0].deps;
 		var fixes:Array<Int> = [];
-		chunk.reachAll();
+		chunk.placement.reachAll();
 		function fix() {
 			fixes = [];
 			for (round in 0...20) {
@@ -332,7 +332,7 @@ class ModuleOrder {
 			var l = [for (f in item.statics) if (f.cfExpr != null && !f.cfExpr.eexpr.match(TFunction(_))) f.cfExpr];
 			if (c != null && c.clInit != null && c.clInit.cfExpr != null) l.push(c.clInit.cfExpr);
 			var late = false;
-			for (e in l) if (!late) for (i in chunk.reached.get(e).keys()) {
+			for (e in l) if (!late) for (i in chunk.placement.reached.get(e).keys()) {
 				var a = chunk.finished.get(chunk.items[i].file);
 				if (chunk.items[i].file != item.file && a != null && a > b) {
 					late = true;

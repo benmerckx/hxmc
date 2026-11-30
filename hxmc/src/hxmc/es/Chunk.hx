@@ -279,8 +279,6 @@ class Chunk {
 	// externs with @:jsRequire
 	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool}>();
 	var mainCode:Array<St> = [];
-	// types whose code a deferred `__init__` reaches: not initialized before it runs
-	final tainted = new Map<Int, Bool>();
 	final kids = new Map<TClass, Array<TClass>>();
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
 	// the file being lowered
@@ -303,6 +301,8 @@ class Chunk {
 	final patcher:Null<HotPatch>;
 	// (modules) the files' order (ModuleOrder)
 	final moduleOrder:ModuleOrder;
+	// where the statics go (StaticsPlacement)
+	final placement:StaticsPlacement;
 	final hotItems:Array<{
 		file:OutFile,
 		item:Item,
@@ -333,6 +333,7 @@ class Chunk {
 		}
 		patcher = hot == null ? null : new HotPatch(this);
 		moduleOrder = new ModuleOrder(this);
+		placement = new StaticsPlacement(this);
 		for (c in splits.chunks) files.push(new OutFile(files.length, c));
 		// (modules: the entry is the main module's file, when they have one path)
 		if (modules) files[0].path = Path.withoutDirectory(com.file);
@@ -364,7 +365,7 @@ class Chunk {
 		phase("lower", () -> c.lowerAll());
 		phase("place", () -> {
 			if (c.modules) c.moduleOrder.order();
-			c.place();
+			c.placement.place();
 			c.name();
 		});
 		phase("write", () -> c.write());
@@ -1454,253 +1455,6 @@ class Chunk {
 		return out;
 	}
 
-	// ------------------------------------------------------------------ where statics go
-
-	// the types (indexes of items) e reaches as it runs: those it names, and through the code of the statics,
-	// constructors and methods it calls (all the implementations of an instance's method); a function literal
-	// only where it is called or passed on (it may run then); each true where another class's code reaches it
-	function reaches(e:TExpr):Map<Int, Bool> {
-		var out = new Map<Int, Bool>(), seen = new Map<TClassField, Bool>();
-		// (the classes whose code it walks: the code of a class's own fields names it as its body has it, another's
-		// as the binding that is the class once its body has run)
-		var owners:Array<String> = [];
-		function need(t:ModuleType) {
-			var path = dot(tPath(t));
-			var i = byPath.get(path);
-			if (i != null) out.set(i.index, (owners.length > 0 && owners[owners.length - 1] != path) || out.get(i.index) == true);
-		}
-		var walk:(TExpr, Bool) -> Void = null;
-		// (TypeScript: how deep in functions the walk is: Lower names an enum abstract's value by its object there only)
-		var inFn = 0;
-		function body(e:TExpr) {
-			inFn++;
-			walk(e, true);
-			inFn--;
-		}
-		function field(cf:TClassField, c:TClass, instance = false) {
-			if (seen.exists(cf)) return;
-			seen.set(cf, true);
-			owners.push(dot(c.clPath));
-			switch cf.cfExpr {
-				case null:
-				case {eexpr: TFunction(f)}: body(f.tfExpr);
-				// (an instance field's value: the constructor's code)
-				case e if (instance): body(e);
-				case e: walk(e, true);
-			}
-			owners.pop();
-		}
-		function ctor(c:TClass) {
-			while (c != null) {
-				need(TClassDecl(c));
-				if (c.clConstructor != null) field(c.clConstructor, c);
-				// (filters.ES6Ctors: the constructor's code in a method, which it calls untyped)
-				var moved = Lambda.find(c.clFields, x -> x.cfName == "_hx_constructor");
-				if (moved != null) field(moved, c);
-				for (f in c.clFields) if (f.cfExpr != null && !f.cfKind.match(Method(_))) field(f, c, true);
-				c = c.clSuper == null ? null : c.clSuper.cls;
-			}
-		}
-		function method(c:TClass, name:String) {
-			var up = c;
-			while (up != null) {
-				var f = Lambda.find(up.clFields, x -> x.cfName == name);
-				if (f != null) {
-					field(f, up);
-					break;
-				}
-				up = up.clSuper == null ? null : up.clSuper.cls;
-			}
-			var stack = [c], visited = new Map<TClass, Bool>();
-			while (stack.length > 0) {
-				var k = stack.pop();
-				if (visited.exists(k)) continue;
-				visited.set(k, true);
-				var f = Lambda.find(k.clFields, x -> x.cfName == name);
-				if (f != null) field(f, k);
-				var l = kids.get(k);
-				if (l != null) for (x in l) stack.push(x);
-			}
-		}
-		walk = (e, runs) -> {
-			// (a split's call: its code runs once its file is loaded, later)
-			if (splitCalls.exists(e)) return;
-			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
-			// object's class)
-			if (tsOut && inFn > 0) switch e.eexpr {
-				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
-					var a = Casts.enumOfValue(e.etype);
-					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
-				case _:
-			}
-			switch e.eexpr {
-				case TFunction(f):
-					if (runs) body(f.tfExpr);
-					return;
-				// (what runs, in parentheses: runs)
-				case TParenthesis(x) | TMeta(_, x) | TCast(x, _):
-					walk(x, runs);
-					return;
-				// (a local function: called where it is, most likely)
-				case TVar(_, {eexpr: TFunction(f)}):
-					body(f.tfExpr);
-					return;
-				case TCall(f, args):
-					walk(f, true);
-					for (a in args) walk(a, true);
-					return;
-				case TNew(c, _, args):
-					ctor(c);
-					for (a in args) walk(a, true);
-					return;
-				case TTypeExpr(t): need(t);
-				case TField(_, FStatic(c, cf)):
-					need(TClassDecl(c));
-					field(cf, c);
-				case TField(_, FInstance(c, _, cf)) | TField(_, FClosure({cls: c}, cf)):
-					method(c, cf.cfName);
-				case TField(_, FEnum(en, _)): need(TEnumDecl(en));
-				case _:
-			}
-			Texpr.iter(x -> walk(x, false), e);
-		};
-		walk(e, false);
-		return out;
-	}
-
-	// whether what e reaches is declared and initialized before `item` (or is item, but where code outside e reaches
-	// it: a class's binding is the class once its body has run); another file's types are those of files loaded before
-	// (main, a split's parents), all initialized
-	function ready(item:Item, e:TExpr):Bool {
-		var r = reached.get(e);
-		for (i in r.keys()) {
-			if (i == item.index) {
-				if (r.get(i)) return false;
-				continue;
-			}
-			var other = items[i];
-			// (modules: another file's, which runs before; bundled: a file loaded before)
-			if (other.file != item.file) {
-				if (!modules) continue;
-				var a = finished.get(other.file), b = finished.get(item.file);
-				if (a == null || b == null || a >= b) return false;
-				continue;
-			}
-			if (i > item.index || tainted.exists(i)) return false;
-			if (!other.initInBody) return false;
-			for (f in other.statics) if (!other.inBody.get(f)) return false;
-		}
-		return true;
-	}
-
-	// (modules, the report) what keeps a static from its class's body: the classes it reaches that are not ready
-	function waitsFor(item:Item, e:TExpr):String {
-		var out = [];
-		for (i in reached.get(e).keys()) if (i != item.index) {
-			var other = items[i];
-			var a = finished.get(other.file), b = finished.get(item.file);
-			if (other.file != item.file ? (a == null || b == null || a >= b) : (i > item.index || !other.initInBody || Lambda.exists(other.statics, f -> !other.inBody.get(f))))
-				out.push(other.path + (other.file != item.file ? (a == null ? " (not run)" : " (runs after)") : (i > item.index ? " (declared after)" : " (not ready)")));
-		}
-		out.sort(Reflect.compare);
-		return out.join(", ");
-	}
-
-	// (modules) whether what e reaches is initialized once item's file's classes are: another file's that has run, one of
-	// its own file's whose statics are in its body, or after it at the end
-	function readyAtEnd(item:Item, e:TExpr):Bool {
-		for (i in reached.get(e).keys()) {
-			if (i == item.index) continue;
-			var other = items[i];
-			if (other.file != item.file) {
-				var a = finished.get(other.file), b = finished.get(item.file);
-				if (a == null || b == null || a >= b) return false;
-				continue;
-			}
-			if (!other.initInBody) return false;
-			for (f in other.statics) if (!other.inBody.get(f) && !(other.atEnd.exists(f) && i < item.index)) return false;
-		}
-		return true;
-	}
-
-	// what each `__init__` and static's value reaches (place asks again as it goes): computed once, in parallel
-	final reached = new haxe.ds.ObjectMap<TExpr, Map<Int, Bool>>();
-
-	function reachAll() {
-		if (reached.iterator().hasNext()) return;
-		var l:Array<TExpr> = [];
-		for (item in items) {
-			var c = item.cls;
-			if (c != null && c.clInit != null && c.clInit.cfExpr != null) l.push(c.clInit.cfExpr);
-			for (f in item.statics) if (f.cfExpr != null && !f.cfExpr.eexpr.match(TFunction(_))) l.push(f.cfExpr);
-		}
-		var r:Array<Map<Int, Bool>> = [for (_ in l) null];
-		parallel([for (i in 0...l.length) i], i -> r[i] = reaches(l[i]));
-		for (i in 0...l.length) reached.set(l[i], r[i]);
-	}
-
-	function place() {
-		reachAll();
-		var changed = true;
-		while (changed) {
-			changed = false;
-			for (item in items) {
-				var c = item.cls;
-				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
-				// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
-				item.initInBody = init == null || (!hasRaw(init) && ready(item, init));
-				// (modules: one that cannot run as its module does runs in the entry, before the main code)
-				if (modules && init != null && !item.initInBody) item.initLate = !ready(item, init);
-				// (bundled: the statics after one that waits, wait too, in their order; modules: each is lazy or not)
-				var deferred = !item.initInBody && !modules;
-				for (f in item.statics) {
-					// (a function: runs nothing, in the class, as Genjs has it; one without a value: declared, before `__init__`)
-					if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) {
-						item.inBody.set(f, true);
-						continue;
-					}
-					if (modules) {
-						item.inBody.set(f, ready(item, f.cfExpr));
-						continue;
-					}
-					if (!deferred && !ready(item, f.cfExpr)) deferred = true;
-					item.inBody.set(f, !deferred);
-				}
-			}
-			if (!modules) 			for (item in items) {
-				var c = item.cls;
-				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
-				if (init != null && !item.initInBody) for (i in reached.get(init).keys()) if (!tainted.exists(i)) {
-					tainted.set(i, true);
-					changed = true;
-				}
-			}
-		}
-		// (modules: a static that waits only for its file's classes (a class after its own) assigned after them, in order;
-		// lazy otherwise)
-		if (modules) for (item in items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
-			item.atEnd.set(f, true);
-		// (modules: the `__init__`s that run in the entry, lowered as its code)
-		if (modules) for (item in items) if (item.initLate) {
-			current = 0;
-			var init = item.cls.clInit.cfExpr;
-			lateInits.push(st(SComment(item.path + ".__init__")));
-			for (s in initStatements(lowerNow(lower -> {
-				lower.prepare(init);
-				lower.statements(init);
-			}, true)))
-				lateInits.push(s);
-		}
-		current = 0;
-		if (Gctx.rawDefined(com, "hxmc.js.order_report")) {
-			for (item in items) {
-				if (!item.initInBody) Sys.println("es: " + item.path + ".__init__ after the types");
-				for (f in item.statics) if (!item.inBody.get(f))
-					Sys.println("es: " + item.path + "." + f.cfName + (!modules ? " after the types" : (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")"));
-			}
-		}
-	}
-
 	// ------------------------------------------------------------------ modules: the files, their order
 
 	// the file of a Haxe module (modules)
@@ -2661,7 +2415,7 @@ class Chunk {
 		if (file.id == 0) for (c in externInits) {
 			var code = initStatements(externInitCode.get(c));
 			code = code.concat(globalized(externInitCode.get(c)));
-			if (reaches(c.clInit.cfExpr).keys().hasNext()) {
+			if (placement.reaches(c.clInit.cfExpr).keys().hasNext()) {
 				after.push(st(SComment(dot(c.clPath) + ".__init__")));
 				for (s in code) after.push(s);
 			} else body.push(st(SGroup(code)));
