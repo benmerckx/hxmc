@@ -27,6 +27,11 @@ import js.lib.Symbol;
 	// a method as a value's cache, on its object
 	static final closures:Symbol;
 
+	// a method as a value (the runtime's functions: HxRuntime)
+	static function bind(o:Dynamic, name:String):Dynamic;
+	static function arrayIterator(a:Dynamic):Dynamic;
+	static function arrayKeyValueIterator(a:Dynamic):Dynamic;
+
 	// an enum's object: its constructors (`spec`: of each, a function of its parameters, or null)
 	static function declareEnum(spec:Dynamic, ?meta:Dynamic, ?names:Array<String>):Dynamic;
 

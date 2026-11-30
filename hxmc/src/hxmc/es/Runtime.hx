@@ -3,10 +3,11 @@ package hxmc.es;
 using StringTools;
 
 // The runtime: `$hx`, an object of the symbols reflection's data is under, and of the helpers the generated code
-// calls, written as source, with only what the program uses. A part names others it needs (`needs`); `{Boot}`
-// in a part's code is a type's binding (Generator).
+// calls, with only what the program uses. A part is source (`code`), or a function of js.HxRuntime (`fn`), lowered
+// and printed as the program's code (minified with it); it names others it needs (`needs`). `{Boot}` in a part's
+// code is a type's binding (Generator).
 class Runtime {
-	public static final PARTS:Array<{name:String, needs:Array<String>, code:String}> = [
+	public static final PARTS:Array<{name:String, needs:Array<String>, ?code:String, ?fn:String, ?key:String}> = [
 		// symbols (Symbol.for: two programs on one page share them)
 		{name: "name", needs: [], code: 'name: Symbol.for("haxe.name")'},
 		{name: "interfaces", needs: [], code: 'interfaces: Symbol.for("haxe.interfaces")'},
@@ -32,62 +33,38 @@ class Runtime {
 		{
 			name: "bind",
 			needs: ["closures"],
-			code: "bind(o, name) {
-	const m = o[name];
-	if (m == null) return null;
-	if (typeof o != \"object\" && typeof o != \"function\") return m.bind(o);
-	const cache = Object.hasOwn(o, $hx.closures) ? o[$hx.closures] : (o[$hx.closures] = new Map());
-	let f = cache.get(m);
-	if (f === undefined) cache.set(m, f = m.bind(o));
-	return f;
-}"
+			fn: "bind"
 		},
 		{
 			name: "arrayIterator",
 			needs: [],
-			code: "arrayIterator(a) {
-	let i = 0;
-	return { hasNext: () => i < a.length, next: () => a[i++] };
-}"
+			fn: "arrayIterator"
 		},
 		{
 			name: "arrayKeyValueIterator",
 			needs: [],
-			code: "arrayKeyValueIterator(a) {
-	let i = 0;
-	return { hasNext: () => i < a.length, next: () => ({ key: i, value: a[i++] }) };
-}"
+			fn: "arrayKeyValueIterator"
 		},
 		// `.iterator` and `.iterator()` of what may be an Array
 		{
 			name: "iterator",
 			needs: ["arrayIterator", "bind"],
-			code: "iterator(o) {
-	if (Array.isArray(o)) return () => $hx.arrayIterator(o);
-	return typeof o.iterator == \"function\" ? $hx.bind(o, \"iterator\") : o.iterator;
-}"
+			fn: "iterator"
 		},
 		{
 			name: "keyValueIterator",
 			needs: ["arrayKeyValueIterator", "bind"],
-			code: "keyValueIterator(o) {
-	if (Array.isArray(o)) return () => $hx.arrayKeyValueIterator(o);
-	return typeof o.keyValueIterator == \"function\" ? $hx.bind(o, \"keyValueIterator\") : o.keyValueIterator;
-}"
+			fn: "keyValueIterator"
 		},
 		{
 			name: "getIterator",
 			needs: ["arrayIterator"],
-			code: "getIterator(o) {
-	return Array.isArray(o) ? $hx.arrayIterator(o) : o.iterator();
-}"
+			fn: "getIterator"
 		},
 		{
 			name: "getKeyValueIterator",
 			needs: ["arrayKeyValueIterator"],
-			code: "getKeyValueIterator(o) {
-	return Array.isArray(o) ? $hx.arrayKeyValueIterator(o) : o.keyValueIterator();
-}"
+			fn: "getKeyValueIterator"
 		},
 		// the base of every enum's values
 		{
@@ -95,48 +72,17 @@ class Runtime {
 			needs: [],
 			code: "EnumValue: class EnumValue {}"
 		},
-		// an enum: its constructors by name, in their order (`spec`: a function each, which `new` constructs, `null` for a
-		// value of none of arguments; its path under $hx.name, where the program reads it): their indexes, their enum on their
-		// prototypes; its path, its list of them, its @:meta
+		// an enum: its constructors by name, in their order (js.HxRuntime.declareEnum)
 		{
 			name: "declareEnum",
 			needs: ["index", "constructs", "enumOf", "EnumValue"],
-			code: "declareEnum(spec, meta, names) {
-	const e = {};
-	Object.keys(spec).forEach((n, i) => {
-		let f = spec[n];
-		const nullary = f == null;
-		if (nullary) f = { [n]: function () {} }[n];
-		f.prototype = Object.create($hx.EnumValue.prototype, { constructor: { value: f, writable: true, configurable: true } });
-		f.prototype[$hx.index] = i;
-		f.prototype[$hx.enumOf] = e;
-		e[n] = nullary ? new f() : f;
-	});
-	e[$hx.constructs] = names ?? Object.keys(spec);
-	Object.defineProperty(e, Symbol.hasInstance, { value: (o) => o != null && o[$hx.enumOf] === e });
-	if (Object.hasOwn(spec, $hx.name)) e[$hx.name] = spec[$hx.name];
-	if (meta != null) e.__meta__ = meta;
-	return e;
-}"
+			fn: "declareEnum"
 		},
 		// an interface's value, which `instanceof` checks (its implementations list it: $hx.interfaces)
 		{
 			name: "interface",
 			needs: ["name", "interfaces", "isInterface", "fields"],
-			code: "interface(name, supers, fields) {
-	const i = { [$hx.name]: name, [$hx.isInterface]: true };
-	if (fields) i[$hx.fields] = fields;
-	if (supers) Object.defineProperty(i, $hx.interfaces, { get: supers });
-	const has = (c) => {
-		for (; c != null && c !== Function.prototype; c = Object.getPrototypeOf(c)) {
-			if (c === i) return true;
-			if (Object.hasOwn(c, $hx.interfaces)) for (const s of c[$hx.interfaces]) if (s === i || has(s)) return true;
-		}
-		return false;
-	};
-	Object.defineProperty(i, Symbol.hasInstance, { value: (o) => o != null && has(o.constructor) });
-	return i;
-}"
+			fn: "interfaceValue"
 		},
 		// the splits' files: the bindings they take (`scope`), their files by name, where they are, those loaded
 		{name: "scope", needs: [], code: "scope: {}"},
@@ -147,10 +93,7 @@ class Runtime {
 		{
 			name: "load",
 			needs: ["scope", "files", "base", "loaded"],
-			code: "load(name) {
-	const url = new URL($hx.files[name] + \".js\", {js.Bundle}.base ?? $hx.base).href;
-	return {js.Bundle}.import(url).then((m) => $hx.loaded[name] ??= m.default($hx));
-}"
+			fn: "load"
 		},
 		// (modules) the types the runtime names, which their modules register
 		{name: "types", needs: [], code: "types: {}"},
@@ -158,21 +101,13 @@ class Runtime {
 		{
 			name: "loadModule",
 			needs: ["files", "loaded"],
-			code: "load(name) {
-	const url = new URL($hx.files[name] + \".js\", {js.Bundle}.base ?? import.meta.url).href;
-	return {js.Bundle}.import(url).then((m) => $hx.loaded[name] ??= m.default);
-}"
+			fn: "loadModule", key: "load"
 		},
 		// @:expose: a path under the global object
 		{
 			name: "expose",
 			needs: [],
-			code: "expose(path, value) {
-	const parts = path.split(\".\"), last = parts.pop();
-	let o = globalThis;
-	for (const p of parts) o = o[p] ??= {};
-	o[last] = value;
-}"
+			fn: "expose"
 		},
 	];
 
@@ -212,13 +147,20 @@ export type EnumValue = Hx.EnumValue;
 	}
 
 	// `const $hx = { ... };` with the parts used; `type` resolves `{Name}`; `values`: a part's value, where the output has it
-	// (the splits' files, where they are)
-	public static function source(uses:Map<String, Bool>, type:String->String, ?values:Map<String, String>):String {
+	// (the splits' files, where they are); `fns`: a function part's code (js.HxRuntime's, printed); `tight`: minified
+	public static function source(uses:Map<String, Bool>, type:String->String, ?values:Map<String, String>, fns:String->String,
+			tight:Bool):String {
 		var all = closure(uses);
-		inline function code(p:{name:String, code:String}) return values != null && values.exists(p.name) ? p.name + ": " + values.get(p.name) : p.code;
-		var parts = [for (p in PARTS) if (all.exists(p.name)) "\t" + code(p).split("\n").join("\n\t")];
+		var sep = tight ? ":" : ": ";
+		function code(p:{name:String, ?code:String, ?fn:String, ?key:String}):String {
+			var key = p.key != null ? p.key : p.name;
+			if (values != null && values.exists(p.name)) return key + sep + values.get(p.name);
+			if (p.fn != null) return key + sep + fns(p.fn);
+			return tight ? p.code.replace(": ", ":") : p.code;
+		}
+		var parts = [for (p in PARTS) if (all.exists(p.name)) tight ? code(p) : "\t" + code(p).split("\n").join("\n\t")];
 		if (parts.length == 0) return "";
-		var code = "const $hx = {\n" + parts.join(",\n") + "\n};\n";
+		var code = tight ? "const $hx={" + parts.join(",") + "};\n" : "const $hx = {\n" + parts.join(",\n") + "\n};\n";
 		return ~/\{([A-Za-z_][A-Za-z0-9_.]*)\}/g.map(code, r -> {
 			var t = type(r.matched(1));
 			t == null ? r.matched(0) : t;
