@@ -4,7 +4,7 @@ import js.Syntax;
 import js.lib.Object;
 
 // -D hxmc.js.hot: the running program's side of hot reloading (docs/js.md, "Hot reload"). The generator adds it to the
-// program (hxmc.es.JsGen); a patch (hxmc.es.HotGenerator.hotPatch) builds its changes with it and makes them with `apply`; a
+// program (hxmc.es.Generator.install); a patch (hxmc.es.HotGenerator.hotPatch) builds its changes with it and makes them with `apply`; a
 // class's constructor asks it whether a patch replaced it (`patched`, `construct`); `$hx.bind` is its `bind`.
 @:keep class Hot {
 	// the classes whose constructors a patch replaced: the patch's class, whose constructor and fields construct the

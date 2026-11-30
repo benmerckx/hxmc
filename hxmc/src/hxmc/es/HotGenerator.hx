@@ -200,7 +200,7 @@ class HotGenerator extends Generator {
 		]))));
 	}
 
-	// (hot) js.Hot, which the program has with -D hxmc.js.hot (JsGen), and its function `name`, used by the file being
+	// (hot) js.Hot, which the program has with -D hxmc.js.hot (Generator.install), and its function `name`, used by the file being
 	// assembled
 	function hotStatic(name:String):Ex {
 		var c = byPath.get("js.Hot").cls;
