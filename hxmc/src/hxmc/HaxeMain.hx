@@ -58,27 +58,22 @@ class HaxeMain {
 		}
 		Defines.install();
 		if (args[0] == "--dev") return dev(args.slice(1));
-		// the engines: -D hxmc.macros=mir|eval for macros, -D hxmc.run=mir|eval
-		// for --interp and --run (both Eval by default)
-		var macroEngine = "eval", runEngine = "eval";
+		// the macro engine: -D hxmc.macros=mir|eval (Eval by default; the
+		// engine of --interp and --run: runEngine, once a part's arguments are in)
+		var macroEngine = "eval";
 		try {
 			macroEngine = engine(args, MACROS, "the macro engine");
-			runEngine = engine(args, RUN, "the engine of --interp and --run");
 		} catch (e:String) {
 			Sys.stderr().writeString("hxmc: " + e + "\n");
 			return 1;
 		}
-		if (runEngine == "eval") args = without(args, RUN);
 		// (a native compiler loads code for the Mir interpreter: it is a Mir host,
 		// Mem.mirHost, because it has these classes; the WebAssembly one has
 		// nothing to link such code into, and does not type them: its
 		// Type.createInstance would keep them)
-		#if (hxmc.target != "wasm32-wasi")
-		// (-D hxmc.run=mir: --interp and --run on the Mir interpreter, interp.MirRun)
-		if (runEngine == "mir") args = hxmc.interp.MirRun.rewrite(args);
-		#else
-		if (macroEngine == "mir" || runEngine == "mir") {
-			Sys.stderr().writeString("hxmc: the Mir interpreter (-D " + (macroEngine == "mir" ? MACROS : RUN) + "=mir) is not in this compiler (WebAssembly)\n");
+		#if (hxmc.target == "wasm32-wasi")
+		if (macroEngine == "mir") {
+			Sys.stderr().writeString("hxmc: the Mir interpreter (-D " + MACROS + "=mir) is not in this compiler (WebAssembly)\n");
 			return 1;
 		}
 		#end
@@ -92,6 +87,7 @@ class HaxeMain {
 			// the program's arguments)
 			else if (!isServer(args) && sys.FileSystem.exists(hxmcStd + "/hxmc-portable")) args = ["-cp", hxmcStd + "/hxmc-portable"].concat(args);
 		}
+		compiler.Args.processedArgsHook = (com, actx) -> runEngine(com, actx, hxmcStd);
 		var host = hostTarget();
 		// (the port calls the hook with --no-output too: e.g. writing HXB only)
 		var noOutput = args.contains("--no-output");
@@ -178,6 +174,30 @@ class HaxeMain {
 			}
 		if (v != "mir" && v != "eval") throw '-D $name=$v: unknown value for $what (mir: the Mir interpreter; eval, the default: Eval)';
 		return v;
+	}
+
+	// the engine of --interp and --run, once a part's arguments are in (those
+	// of the command line and of its hxml files): -D hxmc.run=mir|eval, else
+	// HXMC_RUN (which reaches a compiler a build runs), else Eval. Mir: the
+	// program a build for hxmc, run on the Mir interpreter (interp.MirRun)
+	static function runEngine(com:context.Common.CommonContext, actx:compiler.ParsedArg.ArgContext, hxmcStd:Null<String>) {
+		var v = core.Define.rawDefined(com.defines, RUN) ? core.Define.rawDefinedValue(com.defines, RUN) : Sys.getEnv("HXMC_RUN");
+		if (v == null || v == "") v = "eval";
+		if (v != "mir" && v != "eval")
+			throw new core.ds.ArgumentError('-D $RUN=$v: unknown value for the engine of --interp and --run (mir: the Mir interpreter; eval, the default: Eval)');
+		// (defined in a run on Mir only: MirRun.selected, the program's #if)
+		if (v == "eval" || !actx.interp) {
+			core.Define.rawUndefine(com.defines, RUN);
+			return;
+		}
+		#if (hxmc.target == "wasm32-wasi")
+		throw new core.ds.ArgumentError("the Mir interpreter (-D " + RUN + "=mir) is not in this compiler (WebAssembly)");
+		#else
+		// (the program would run in the server's process, on its streams)
+		if (Driver.resident) throw new core.ds.ArgumentError("the Mir interpreter (-D " + RUN + "=mir) runs --interp and --run outside a compilation server only");
+		core.Define.rawDefineValue(com.defines, RUN, "mir");
+		hxmc.interp.MirRun.select(com, actx, hxmcStd);
+		#end
 	}
 
 	// the command line without -D <name>=...

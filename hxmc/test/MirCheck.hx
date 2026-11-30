@@ -10,6 +10,7 @@ import sys.FileSystem;
 // - the macro cases with Mir macros against the reference (Conformance
 //   --target-only; known: KNOWN);
 // - Mir macros' compiled functions kept across builds (MirCacheCheck);
+// - --interp and --run on Mir, each way it is chosen, Sys as Eval's (MirRunCheck);
 // - Mir macros' statics in the compilation server, against the reference's
 //   (MirServerCheck; not on Windows: the servers run through /bin/sh).
 // HXMC_STD: hxmc's std for the macro context. Each part runs; exits 1 if one
@@ -30,7 +31,8 @@ class MirCheck {
 		Sys.putEnv("HAXE_REFERENCE", Path.normalize(FileSystem.fullPath(ref)));
 		var parts = [
 			{name: "corpus", args: ["Corpus", "--mir-run", "-v", "-j", jobs].concat(a.rest)},
-			{name: "cache", args: ["MirCacheCheck"]}
+			{name: "cache", args: ["MirCacheCheck"]},
+			{name: "run", args: ["MirRunCheck"]}
 		];
 		if (!windows) parts.push({name: "server", args: ["MirServerCheck"]});
 		// (last: it sets the port the harnesses before it would take)
