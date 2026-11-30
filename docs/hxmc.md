@@ -12,7 +12,7 @@ hxmc turns the typed program into machine code or WebAssembly with its own
 code generator and linkers.
 
 ```
-typed AST --(ir.Lower)--> hxmc IR --(ir.Reach)--> --(Prep: ir.Facts)--> --(MirBuild)--> object-level Mir --(Inline, Escape, Sroa, Opt, Frames)--> --(MemLower)--> Mir (SSA) --(Fold, DivConst)-->
+typed AST --(ir.Lower)--> hxmc IR --(ir.Reach)--> --(Prep: ir.Facts)--> --(MirBuild)--> object-level Mir --(Inline, Escape, Sroa, LoopVersion, Opt, Frames)--> --(MemLower)--> Mir (SSA) --(Fold, DivConst)-->
     --(x64|a64 Isel)--> LIR --(Regalloc, Emit)--> Obj (per module, cached) | --(wasm/WasmGen)--> wasm
     --(DataGen: tables, strings)--> Obj --(Link: ELF | LinkPE | LinkMachO | LinkWasm)--> executable
 ```
@@ -27,8 +27,9 @@ typed AST --(ir.Lower)--> hxmc IR --(ir.Reach)--> --(Prep: ir.Facts)--> --(MirBu
 | `ir/Facts.hx`, `Prep.hx` | program-wide facts: names, layouts, type indices, field ids, no-GC functions, GC points |
 | `UpToDate.hx`, `Fingerprint.hx` | rebuilds: the whole build skipped when nothing changed, objects reused by fingerprint |
 | `Mir.hx`, `MirWriter.hx`, `MirBuild.hx`, `MemLower.hx` | the SSA IR at two levels. Object-level Mir has objects, fields, arrays, type tests, boxes, closures and virtual calls as operations. `MemLower` lowers it to memory-level Mir: layouts, allocation, barriers, inline caches, null tests, the shadow stack |
-| `Cfg.hx`, `Ssa.hx`, `Opt.hx`, `Inline.hx`, `Escape.hx`, `Sroa.hx`, `Frames.hx` | analyses and optimizations: inlining, escape analysis, scalar replacement, value numbering, store forwarding, LICM (behind a guard: the loop rotated), unswitching, dead code, barriers and frame slots nothing needs |
-| `LoopVersion.hx` | counted loops over Arrays they cannot change: a copy whose Array reads have no tests, entered when one test before the loop finds the arrays of the kind and long enough |
+| `Cfg.hx`, `Ssa.hx`, `Opt.hx`, `Inline.hx`, `Escape.hx`, `Sroa.hx`, `Frames.hx` | analyses and optimizations: inlining, escape analysis, scalar replacement, value numbering, store forwarding, LICM (behind a guard: the loop rotated), unswitching, dead code, barriers (by a dataflow of young objects) and frame slots nothing needs |
+| `Effects.hx` | what each object-level operation and call may write (memory classes) and whether it may collect, in one place; program functions' summaries (`Facts.findEffects`: their stores and their callees', to a fixed point; virtual calls by their selector's implementations) are on their calls (`MIns.kills`) |
+| `LoopVersion.hx` | counted loops over Arrays whose length and kind they cannot change: a copy whose Array reads, stores of numbers and span checks have no tests, entered when one test before the loop finds the arrays of the kind and long enough; and loops reading fields or lengths of objects from before them, entered once they are found not null |
 | `Fold.hx`, `DivConst.hx` | allocation folding; division by constants |
 | `SimdOps.hx` | `hxmc.simd`'s vector operations by their WebAssembly opcodes: what Mir's `VOp` carries and every back end implements ([interop.md](interop.md#simd-vectors), [plans/simd.md](plans/simd.md)) |
 | `Lir.hx`, `IselBase.hx`, `Regalloc.hx`, `x64/`, `a64/` | instruction selection, linear-scan register allocation, encoders (checked against llvm-mc: `EncCheck`), emission |
@@ -616,6 +617,12 @@ match; a closure capturing nothing is static data.
   register(...)` in a class nothing names) works there and not here; register
   in an `__init__`, which always runs, or use one of the class's statics.
   hxmc's own reachability, not the port: `porting.md` covers `haxe/src`.
+- **`Type.createEmptyInstance`**: once it is used, it can make each class
+  whose value live code has, so their methods are kept as an instance's. A
+  class live code only tests (`Std.isOfType`, `Std.downcast`, the test of a
+  receiver's class a dispatched call missing an argument makes for each
+  implementation's default) is no value: the test reads its type index, and
+  a class nothing makes keeps none of its methods.
 - **`Type.createInstance`**: once it is used, each class whose value live
   code can have keeps a constructor entry. A class without a constructor,
   or whose entry was dropped, fails as on Eval (`Instance constructor not
@@ -767,6 +774,25 @@ range: the BytesData's indexing, a NativeArray's, which
 (`ReadOnlySpan.ofBytes`, whose element checks `-D hxmc.span-checks=0`
 drops), or the address in `@:hxmc.unsafe` code (`hxmc.unsafe.BytesPtr`).
 
+**Storage outside the heap.** A mapped file's Bytes (`hxmc.MappedFile`,
+[using.md](using.md#mapped-files)) has ordinary `T_BYTES` storage whose
+header and bytes live outside the heap. `Os.mapFile` reserves a page plus
+the file's size, keeps the first page anonymous and maps the file over the
+rest (`MAP_PRIVATE | MAP_FIXED`, read and write). Windows reserves 64 KB,
+commits its last page, then maps a `FILE_MAP_COPY` view after it, through
+`WinRt.mapFile`.
+`hxmc.rt.Bytes.external` writes the header in the last 8 bytes before the
+data. To the collector this is the image's static objects again: an address
+outside the nursery and the old space is never copied, scanned or counted,
+in minor and major collections, the parallel ones, the census and
+`objsize`. So the representation and every Bytes access stay the same, with
+no flag and no indirection. `BytesReadBench` builds to the same machine
+code with this change or without it. Nothing tracks whether such storage is
+still reachable, so it is never unmapped. A program with compressed
+references reads the file into the heap instead: its fields hold only
+addresses below 32 GB, and the heap takes that range (`PosixSys.fileMap`,
+`WinSys.fileMap`). The case `MappedBytes` checks all of this.
+
 ## Values of type parameters
 
 A value of a type parameter is a tagged 64-bit word (issue #127,
@@ -859,7 +885,11 @@ tag first, then through the box as Dynamic's conversions do.
   converts the result or the arguments as it calls (`Ir.anonAlternatives`,
   `MemLower.callAnon`); the slow path roots the references and words it
   passes in pushed slots (`hx_anon_call_slow_r`), since the runtime
-  allocates before it has read them all.
+  allocates before it has read them all. It boxes what it passes, which a
+  struct value is not: a function taking or returning one is read as the
+  field (a closure, or the class's method bound by `hx_anon_get_slow`, of
+  the method table's signature, without the result's address) and called
+  as a closure.
 - **The build checks** every function's final IR for a word reaching
   Dynamic, a number, a structure's field or the runtime's arguments without
   a conversion (`hxmc.ir.TagCheck`): a missed boundary fails the build,
@@ -1001,6 +1031,38 @@ shared by reading threads is updated by the first that finds it stale,
 under `hxmc_idhash_lock`. `Map<SomeEnum, V>` is upstream's
 `EnumValueMap`, not an identity map. `ObjectMapGc` checks maps across
 collections; `make bench-micro WHICH=maps` measures them.
+
+### Maps and threads
+
+A map is not safe to use from several threads at once without a lock, as
+on other targets. What hxmc adds is that such a race fails where it happens,
+as Go's maps do, instead of damaging memory that something else uses
+later:
+
+- **Writes are marked.** `set`, `remove`, `clear` and `reserve` set the
+  map's `writing` field for their duration. A write that finds it set
+  throws `"concurrent map writes"`; a read (`get`, `exists`, `copy`,
+  `toString`, an iterator's `next`) that finds it set throws
+  `"concurrent map read and map write"`. The field is a plain one, not an
+  atomic: it catches most races, not all (two writes can both find it
+  clear).
+- **The arrays are never left.** The maps' arrays (`hxmc.rt.MapSlots`) are
+  read without testing each index, as the maps keep theirs in bounds. A
+  race can break that: a thread can read a table's arrays before a growth
+  and its counts after it. So each operation reads the arrays once, tests
+  that they are as large as its counts say before it probes, and tests
+  each entry the index names before reading it. Every probe loop stops
+  after visiting each slot once (an index without an empty slot is a
+  race's). Any of these throws `"concurrent map access"`.
+  `ObjectMap.update`, which has no GC point and holds
+  `hxmc_idhash_lock`, returns false instead and its caller throws.
+
+All three are Strings, as `"Null Access"` is. A map that threw one may
+be left in any state, and throws again. `MapRaces` (the corpus) races
+four threads on each kind of map. The tests cost about 1 ns an operation
+on a table in the cache (`make bench-micro WHICH=maps`: 8 to 25% of
+operations of 4 to 35 ns); the compiler building itself takes the same
+time, and 1% more memory at its peak (the field, in every map).
 
 ## Module cache
 
@@ -1184,8 +1246,13 @@ links into itself (`macro.Loader`), each function compiled for the
 interpreter the first time it is called (below), and the std's functions the
 compiler has alike (the same fingerprint, from the compiler's own table:
 `macro.HostTable`) run as its native code. Macro values are the compiler's
-own (`MacroApi.MacroNativeValues`). `-D hxmc.run=mir` runs
-`--interp`/`--run` programs the same way, with hxmc's semantics.
+own (`MacroApi.MacroNativeValues`). `-D hxmc.run=mir` (or `HXMC_RUN=mir`) runs
+`--interp`/`--run` programs the same way, with hxmc's semantics. The choice is
+made once a part's arguments are applied, hxml files included
+(`compiler.Args.processedArgsHook`, `HaxeMain.runEngine`): the part becomes a
+build for hxmc (`hxmc.interp` instead of `interp`, hxmc's std) that
+`MirRun.run` runs instead of writing. `Sys.programPath()` gives Eval's answer,
+the main file's full path (`hxmc.RunHost`).
 
 A native build of a program that has `hxmc.interp.MirMacros` (the
 compiler, `hxmc.HaxeMain`, and the tool) is a Mir host (`Options.mirHost`;
@@ -1875,6 +1942,28 @@ its body: outgoing arguments are part of it and nothing allocates on the
 stack dynamically. `hxmc_call_on_stack`, the main thread's stack switch,
 runs on its frame pointer, which unwinders follow back.
 
+**Return addresses** are signed with pointer authentication (Armv8.3)
+in the functions whose frame holds memory C or raw stores write: a
+`Mem.stack` area, a struct value's slot, a C struct passed by copy or
+returned through memory (`MirWriter.exposedSlot`; an inlined callee's
+slots count in its caller, and a slot the optimizer removes does not).
+Safe code writes no frame memory by address; an overflow of such a slot
+runs up the frame into the function's own saved x30 first, and the
+function's return then faults instead of jumping where the overwrite
+points. The prologue starts with `paciasp` (Windows: `pacibsp`, the key
+its unwind codes name), the epilogue's `ldp x29, x30` is followed by
+`autiasp` (`autibsp`): hint instructions, no-ops on cores before Armv8.3,
+so one binary runs everywhere. The unwind tables describe it
+(`DW_CFA_AARCH64_negate_ra_state`, Windows' `pac_sign_lr`) and
+`Mem.strip` drops the signature from a frame record's return address
+(`Stacks.retOf`: `xpaclri` in the stub `hxmc_strip`, as the signature
+starts at the address space's size, 39 bits on most Android kernels).
+On by default for arm64 on Linux, Android and Windows; not on Apple's
+platforms, which run arm64 processes with the keys off (only arm64e
+signs); `-D hxmc.pac=0` turns it off. The C libraries the runtime links
+(mbedtls, libuv) are built with `-mbranch-protection=pac-ret`
+(`hxmc/deps/deps.sh`).
+
 **Source lines** flow from the typed AST: `SPos` statements
 (`FnLower.stmt`), `MIns.pos` (an inlined copy takes its call's position),
 `LIns.pos`, and a row per change in `FuncRec.lines`. Native builds always
@@ -1946,6 +2035,7 @@ turns the optimizer off.
 | `hxmc.compact=0` | | yes | no compressed references: `@:hxmc.compact` changes nothing |
 | `hxmc.inline=<flat>,<loop>,<runtime>,<IR nodes>,<depth>` | | yes | inlining limits (16,48,3,40,2; wasm 4,16,3,40,2); an empty field keeps its default |
 | `hxmc.frame-pointers=0` | | yes | x86-64: no frame pointers |
+| `hxmc.pac=0` | | yes | arm64: no signed return addresses ([Return addresses](#return-addresses)) |
 | `hxmc.symbols` | `HXMC_SYMBOLS` | yes | a symbol table |
 | `hxmc.checked` | | yes | a diagnostic build: checks on, no Mir optimizations ([using.md](using.md#options); the std reads it) |
 | `hxmc.llvm[=O1\|O2\|O3\|Os]` | `HXMC_LLVM` | yes | (experimental) the functions LLVM takes compiled by clang ([plans/llvm.md](plans/llvm.md)) |

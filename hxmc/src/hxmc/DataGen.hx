@@ -274,8 +274,10 @@ class DataGen {
 	}
 
 	// BT<s>(c, args...): the code of bound-method closures: FP(c, 2)(FP(c, 1), args...)
+	// (a struct result: its address passed on, last, as closure calls pass it)
 	function boundTrampoline(s:SigInfo):MFunc {
 		var params = sigParams(s);
+		if (s.ret.match(TStruct(_))) params = params.snoc(I64);
 		return MirBuild.synthetic(prep, abi, "BT" + s.id, params, MirBuild.mty(s.ret), (b, ps) -> {
 			var c = ps[0];
 			var fp = b.load(I64, 8, c, 16);
@@ -762,7 +764,7 @@ class DataGen {
 
 	// the runtime's machine-code stubs the program refers to (MirBuild.STUB_*)
 	public function stubs(objs:Array<Obj>, emit:Target.Emitter) {
-		for (n in [MirBuild.STUB_CALL_ON_STACK, MirBuild.STUB_ZERO, MirBuild.STUB_FRAME]) {
+		for (n in [MirBuild.STUB_CALL_ON_STACK, MirBuild.STUB_ZERO, MirBuild.STUB_FRAME, MirBuild.STUB_STRIP]) {
 			var used = false;
 			for (o in objs.concat([obj]))
 				for (s in o.symbols)

@@ -30,6 +30,7 @@ class Driver {
 		prep = new Prep(prog);
 		abi.setLibc(o.libc);
 		abi.framePointers = !abi.wasm && (abi.arm || o.framePointers);
+		if (!o.pac) abi.pac = false;
 		if (o.shared && (abi.os == "macos" || abi.os == "windows")) {
 			// (macOS and iOS: a Mach-O dylib, LinkMachO; Windows: a DLL, LinkPE; the code is position-independent already)
 			abi.output = SharedLibrary;
@@ -115,6 +116,7 @@ class Driver {
 	var escRemoved = 0;
 	var escFolds = 0;
 	var loopsVersioned = 0; // (LoopVersion)
+	var floatCounters = 0; // (FloatCounters)
 	var allocsFolded = 0; // (Fold)
 	var rootStores = 0; // (Frames)
 	var freshStores = 0; // (Opt.freshTargets)
@@ -275,6 +277,15 @@ class Driver {
 			// lowering only allocation folding, the CFG's cleanup and
 			// dead code
 			if (o.opt) new Sroa(mf).run();
+			// (Float counters of Int ranges: Ints, before the loop passes)
+			if (o.opt && (interp == null || !interp.wants(fn))) {
+				var c = FloatCounters.run(mf);
+				if (c > 0) {
+					lock.acquire();
+					floatCounters += c;
+					lock.release();
+				}
+			}
 			// (Array reads in counted loops tested once before them)
 			if (o.opt && (interp == null || !interp.wants(fn))) {
 				var lv = new LoopVersion(mf);
@@ -468,11 +479,19 @@ class Driver {
 	function stats(t0:Float, t1:Float, t2:Float) {
 		if (!o.stats) return;
 		Sys.println('hxmc: ${prep.p.funcs.length} functions');
+		var known = 0, quiet = 0;
+		for (f in prep.p.funcs)
+			if (f.writes != Effects.UNKNOWN) {
+				known++;
+				if (f.writes & ~(1 << Opt.MCallOnly) == 0) quiet++;
+			}
+		Sys.println('hxmc: effects: $known functions with a summary, $quiet of them writing nothing');
 		Sys.println('hxmc: prepare ${ms(t1 - t0)}, codegen ${ms(t2 - t1)} (cpu: mir ${ms(tm[0])}, isel ${ms(tm[1])}, regalloc ${ms(tm[2])}, emit ${ms(tm[3])})');
 		Sys.println('hxmc: regalloc: $raFuncs functions, $raRounds rounds, $raInsns instructions');
 		Sys.println('hxmc: MIR value table: $mirBefore -> $mirAfter entries before backends');
 		Sys.println('hxmc: escape: $escRemoved allocation sites replaced, $escFolds type tests folded (cpu ${ms(escTime)})');
 		Sys.println('hxmc: $allocsFolded allocations folded into the one before them (Fold)');
+		Sys.println('hxmc: $floatCounters Float counters made Ints (FloatCounters)');
 		Sys.println('hxmc: $loopsVersioned loops versioned (LoopVersion)');
 		if (o.llvm != null) Sys.println('hxmc: llvm: $llvmFuncs functions; native: ' + [for (k => v in llvmWhy) '$v ($k)'].join(", "));
 		Sys.println('hxmc: frames: $rootStores root stores and $framesRemoved frames removed, $framesMerged inlined frames merged; $freshStores write barriers of objects just allocated left out; $devirtualized virtual calls made direct');

@@ -348,6 +348,9 @@ class Dyn {
 		if (!f.isNull()) storeSlot(o, fSlot(f), fKind(f), v) else overflowSet(o, fid, v);
 	}
 
+	// closOfSig's cache of (signature + 1, key address) entries, by signature
+	@:hxmc.bss(32768) static var sigHits:Ptr;
+
 	// the signature of a closure, or -1
 	@:hxmc.unsafe(gc) static function closureSig(c:Dynamic):Int {
 		if (Str.isNull(c) || tindex(c) < T_FIRST) return -1;
@@ -365,9 +368,21 @@ class Dyn {
 	// conversion: an argument it takes as a word, given a reference; a
 	// result it returns as a reference, read as a word. A function of the
 	// program's types read where it is generic: Array<Lexer->T>'s elements)
+	// Every read of a closure from an Array<T -> U> comes through here, so
+	// matches are cached (sigHits). The key is always a string literal
+	// (FnLower.coerce), which is allocated statically and never freed
+	// (nothing is unloaded), so the same address always means the same key.
 	@:hxmc.unsafe(gc) @:hxmc.host("hx_clos_of_sig") static function closOfSig(c:Dynamic, key:String):Dynamic {
 		var s = closureSig(c);
 		if (s < 0) return null;
+		// (an entry is the signature + 1 above bit 48, the key's address below:
+		// one word, so a racing writer leaves an old or a new entry, both whole;
+		// a signature or an address that does not fit is not cached)
+		var a = Mem.addr(key).toI64();
+		var cached = s < 0xFFFF && a >>> 48 == 0;
+		var hit = sigHits.add(8 * (s & 4095));
+		var entry = ((s + 1 : I64) << 48) | a;
+		if (cached && Atomic.load64(hit) == entry) return c;
 		var k = Mem.getPtr(Mem.sym("rt_sig_keys"), 8 * s);
 		var n = key.length;
 		var ret = false;
@@ -376,7 +391,9 @@ class Dyn {
 			if (x == "_".code) ret = true;
 			if (x != y && !(ret ? x == "p".code && y == "t".code : x == "t".code && y == "p".code)) return null;
 		}
-		return Mem.getU8At(k, 0, n) == 0 ? c : null;
+		if (Mem.getU8At(k, 0, n) != 0) return null;
+		if (cached) Atomic.store64(hit, entry);
+		return c;
 	}
 
 	// the argument count of signature s: the characters of its key before '_'

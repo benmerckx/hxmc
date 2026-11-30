@@ -60,9 +60,11 @@ class Lower {
 			case NotCoro(t): t;
 		}
 
-	public static function program(main:TClass, types:Array<core.TType.ModuleType>, basic:core.TType.BasicTypes, ?l:Lower):Program {
-		Lower.basic = basic;
+	public static function program(main:TClass, com:context.Common.CommonContext, ?l:Lower):Program {
+		Lower.basic = com.basic;
+		var types = com.types;
 		if (l == null) l = new Lower();
+		var initOrder = l.initOrder = new InitOrder(l.prog);
 		var mainField = main.clStatics.get("main");
 		l.prog.main = l.staticFunc(main, mainField);
 		// (haxe.EntryPoint.run after main, as Finalization.maybeAddEntrypoint adds
@@ -97,7 +99,21 @@ class Lower {
 			c != null && order.exists(c) ? order.get(c) : types.length;
 		};
 		l.prog.inits.sort((a, b) -> pos(a) - pos(b));
+		initOrder.run(c -> l.classes.get(l.canonClass(c)), l.initOf, com.staticInitDependencies);
+		l.initOrder = null;
 		return l.prog;
+	}
+
+	var initOrder:Null<InitOrder>;
+
+	public function dispatch(sel:Int, sig:SigInfo, args:Vector<Ex>, receiver:Null<TClass>):Ex {
+		var call = ECallDispatch(sel, sig, args);
+		if (initOrder != null && receiver != null) initOrder.setReceiver(call, receiver);
+		return call;
+	}
+
+	public function initializedGlobal(g:Int, init:FuncInfo) {
+		if (initOrder != null) initOrder.initializers.set(g, init);
 	}
 
 	// statements carry their source lines (Stmt.SPos): native builds but with
@@ -233,6 +249,23 @@ class Lower {
 	// -D hxmc.native-array-outofbounds: what an access of a NativeArray
 	// (haxe.ds.Vector) at an index out of bounds does (FnLower.nativeRead)
 	public static var bounds = BOUNDS_UNCHECKED;
+	// -D hxmc.paths: the dirs whose sources the program's strings name by label (shown)
+	public static var paths:Array<{dir:String, label:String}> = [];
+
+	// a string of the program as it shows its sources: each dir of
+	// -D hxmc.paths (either separator after it) its label, wherever it is in
+	// the string (a macro's literal id, a check's file:line); unchanged
+	// without the define. The typed AST is left as it is: a compilation
+	// server's next build may have other defines
+	public static function shown(s:String):String {
+		if (paths.length == 0 || s == null) return s;
+		for (p in paths) {
+			if (s.indexOf(p.dir) < 0) continue;
+			s = s.split(p.dir + "/").join(p.label + "/").split(p.dir + "\\").join(p.label + "/");
+			if (s == p.dir) s = p.label;
+		}
+		return s;
+	}
 	public static inline var BOUNDS_UNCHECKED = 0; // not tested (unspecified)
 	public static inline var BOUNDS_THROWS = 1; // haxe.exceptions.ArgumentException (rt/NArray.outOfBounds)
 	public static inline var BOUNDS_SILENT = 2; // a read gives the element type's default, a write does nothing
@@ -409,7 +442,11 @@ class Lower {
 				xs == args ? e : ECall(f, xs);
 			case ECallDispatch(sel, s, args):
 				var xs = exs(args);
-				xs == args ? e : ECallDispatch(sel, s, xs);
+				if (xs == args) e else {
+					var call = ECallDispatch(sel, s, xs);
+					if (initOrder != null) initOrder.copyReceiver(e, call);
+					call;
+				}
 			case ECallClos(s, c, args):
 				var x = ex(c), xs = exs(args);
 				x == c && xs == args ? e : ECallClos(s, x, xs);

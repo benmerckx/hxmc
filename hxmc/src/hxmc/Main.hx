@@ -34,6 +34,9 @@ package hxmc;
 //                                   lines (StackTable)
 //   -D hxmc.stacks                  the table and stacks in every program: an uncaught exception's
 //                                   report names the frames of its throw
+//   -D hxmc.paths=<dir>=<label>,... the program's strings name the sources under each dir by its label
+//                                   (a position's file in a check, a macro's string): a web build
+//                                   published shows no one where it was built (Lower.shown)
 //   -D hxmc.native-array-outofbounds=throws|silent
 //                                   NativeArray/Vector accesses out of bounds throw, or read the
 //                                   default and write nothing (default: not tested)
@@ -187,6 +190,7 @@ class Main {
 		// (genjs's order: `Hashtbl.fold (fun name data acc -> (name,data) :: acc) com.resources []`)
 		hxmc.ir.Lower.resources = com.resources.fold((name, data, acc:Array<{name:String, data:haxe.io.Bytes}>) -> [{name: name, data: data}].concat(acc), []);
 		hxmc.ir.Lower.bounds = opts.bounds;
+		hxmc.ir.Lower.paths = opts.paths;
 		hxmc.ir.Lower.nullChecks = opts.nullChecks;
 		hxmc.ir.Lower.spanChecks = opts.spanChecks;
 		hxmc.ir.Lower.verifyTags = opts.verifyTags;
@@ -230,7 +234,7 @@ class Main {
 		hxmc.ir.HeaderCheck.start(headerCheck);
 		var t0 = haxe.Timer.stamp();
 		hxmc.ir.KernelCheck.seconds = 0;
-		var prog = hxmc.ir.Lower.program(mainClass, com.types, com.basic);
+		var prog = hxmc.ir.Lower.program(mainClass, com);
 		if (opts.stats) {
 			Sys.println('hxmc: lowering ${Std.int((haxe.Timer.stamp() - t0) * 1000)} ms (since start ${Std.int((t0 - start) * 1000)} ms)');
 			Sys.println('hxmc: raw memory check ${Std.int(hxmc.ir.RawCheck.seconds * 1000)} ms, kernel check ${Std.int(hxmc.ir.KernelCheck.seconds * 1000)} ms, availability check ${Std.int(hxmc.ir.AvailCheck.seconds * 1000)} ms');

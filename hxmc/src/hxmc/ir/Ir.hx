@@ -304,6 +304,9 @@ class LambdaInfo {
 	// false only for a kernel that provably writes none; Opt keeps scalar
 	// statics across a call of one that writes none, MIns.keepsStatics)
 	public var writesStatics:Bool = true;
+	// the memory classes (Opt.MOther...) it may write, its callees' included
+	// (Facts.findEffects; -1: unknown, every class): MIns.kills of its calls
+	public var writes:Int = -1;
 	// it calls rt_blocking_enter (blocksHere), or a function that does
 	// (blocks): another thread may collect while it runs (Facts.findNoGc)
 	public var blocks:Bool = false;
@@ -553,13 +556,36 @@ class Program {
 
 	var sigKeys = new Map<String, SigInfo>();
 
+	// a signature's key: a letter per argument (Ir.repr), '_' and the
+	// result's, which the runtime reads (rt_sig_keys: Dyn.sigArgs,
+	// closOfSig, anonCallSlow); then, when structs are among them, '|' and
+	// their names in order (sigLetters drops them), as 's' is every struct's
+	// letter: (Owner, Size) -> Void and (Owner, Range) -> Void are two
+	// signatures, each passing its own struct (the second was the first's,
+	// "the struct Range used as the struct Size"). A closure of such a
+	// signature never reaches the runtime's dynamic calls (FnLower.coerce)
 	public static function sigKey(args:Array<Ty>, ret:Ty):String {
 		var b = new StringBuf();
 		for (a in args)
 			b.add(Ir.repr(a));
 		b.add("_");
 		b.add(Ir.repr(ret));
+		var sep = "|";
+		for (t in args.concat([ret]))
+			switch t {
+				case TStruct(n, _):
+					b.add(sep);
+					b.add(n);
+					sep = ",";
+				case _:
+			}
 		return b.toString();
+	}
+
+	// the letters of a signature's key, without its structs' names (sigKey)
+	public static function sigLetters(key:String):String {
+		var i = key.indexOf("|");
+		return i < 0 ? key : key.substr(0, i);
 	}
 
 	// the signature of this key, if the program has one (no new one made:

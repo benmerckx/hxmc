@@ -50,7 +50,9 @@ lists the ones marked with *.
 | `-D hxmc.lines` | DWARF lines only |
 | `-D hxmc.no-stacks` | no call stacks: `haxe.CallStack` and exception stacks are empty |
 | `-D hxmc.stacks` | call stacks in every program, so an uncaught exception prints its frames |
+| `-D hxmc.paths=<dir>=<label>,...` | the program's strings name the sources under each dir by its label (`<project>/app.hx`): a position's file in a check's error or the call stacks, and any string a macro made of one. A program published (a web build) shows no one where it was built. The longest dir wins; a relative dir is the working directory's. Macros still see the real paths |
 | `-D hxmc.frame-pointers=0` | x86-64: no frame pointers (arm64 always keeps them) |
+| `-D hxmc.pac=0` | arm64 on Linux, Android and Windows: no signed return addresses in the functions whose frame C or raw memory writes reach ([Return addresses](hxmc.md#return-addresses)) |
 | `-D hxmc.checked` * | diagnostic build: enable NativeArray bounds, null, span and tagged-reference checks and disable Mir optimizations, including check elimination. Overrides the individual check switches. Raw operations in unsafe code remain unsafe. |
 | `-D hxmc.strict` | raw memory outside `@:hxmc.unsafe` code is an error in the program's own code, not a warning (hxmc's std: always) ([Unsafe code](interop.md#unsafe-code)); so is an unguarded API newer than the deployment target ([Availability](interop.md#availability)) |
 | `-D hxmc.null-checks=0\|1` * | test references against null before each access. Default: on for WebAssembly, off natively, where a fault handler throws instead ([Null access](#null-access)) |
@@ -62,7 +64,7 @@ lists the ones marked with *.
 | `-D hxmc.no-module-cache` | no module cache for this build (also `HXMC_MODULE_CACHE=0`) |
 | `-D hxmc.no-cache=<packages>` | type these packages, modules or library directories in every build ([Macros and the cache](#macros-and-the-module-cache)) |
 | `-D hxmc.macros=mir` | experimental: run macros on hxmc's Mir interpreter instead of Eval ([Mir macros](#mir-macros)) |
-| `-D hxmc.run=mir` | experimental: run `--interp`/`--run` on the Mir interpreter |
+| `-D hxmc.run=mir` | experimental: run `--interp`/`--run` on the Mir interpreter, wherever they are written (the command line or an hxml file). `HXMC_RUN=mir` does the same and reaches compilers that a build starts itself; `-D hxmc.run=eval` overrides it. `Sys.programPath()` is the main file's path, as on Eval. Not in a compilation server |
 | `-D hxmc.markup-braces` | markup literals read the code in their braces as an expression, as JSX does, so `<x y={a < b} />` ends at its `/>`; for every file of the build, an unbalanced `{` in a literal's text is an error (`&lbrace;` instead). Stock Haxe and its tools (completion, formatters) still read such literals the stock way ([porting.md](porting.md#divergences-from-the-reference)) |
 
 The diagnostics are flags too ([the table](hxmc.md#flags-and-environment-variables));
@@ -498,6 +500,49 @@ var fds = [Poll.socketFd(a), Poll.socketFd(b)], events = [Poll.IN, Poll.IN], rev
 while (Poll.wait(fds, events, revents, 2, -1) > 0) ...   // no allocation per call
 ```
 
+## Mapped files
+
+`hxmc.MappedFile.bytes(path):haxe.io.Bytes` returns a file's bytes like
+`sys.io.File.getBytes`, but the Bytes reads a memory mapping of the file
+instead of a copy in the heap. Only the pages the program reads become
+resident. Those pages are clean and backed by the file, so the system can
+drop them, and they count neither in `GcStats.liveBytes` nor in the
+process's footprint. This suits large files that are read in a few places,
+such as fonts (a font parser reads the table directory, `cmap`, `hmtx` and
+a few glyphs).
+
+```haxe
+var font = hxmc.MappedFile.bytes("/System/Library/Fonts/Apple Color Emoji.ttc");
+font.getUInt16(4);   // an ordinary Bytes: get, sub, getString, blit, ...
+```
+
+- **It is an ordinary Bytes.** Every access has the same range tests
+  (`OutsideBounds`), and other code needs no changes. `getData`, `sub`,
+  `compare` and `Bytes.ofData` work as usual.
+- **Writes stay in the program.** The mapping is private and copy-on-write
+  (`MAP_PRIVATE`; `FILE_MAP_COPY` on Windows). `set`, `blit` and `fill`
+  work, a written page becomes the program's own memory, and the file is
+  never written.
+- **It is never unmapped.** The mapping lasts as long as the program, so
+  map a file once and keep the Bytes. `getData()` hands out the storage
+  itself, and the collector does not follow pointers outside its heap, so
+  nothing can tell when the storage becomes unreachable.
+- **Do not truncate a mapped file**, nor a file while it is being mapped.
+  The Bytes keeps the length the file had when it was mapped. On Linux and
+  macOS, reading a page that is no longer in the file kills the program
+  (`SIGBUS`), and other changes to the file may show in pages the program
+  has not written. Windows refuses to truncate a mapped file. A mapped file
+  can be deleted on every system.
+- **Where it reads instead.** In some cases the file is read into the heap,
+  as `getBytes` does, and the result behaves the same: on wasm32-wasi
+  (no mmap), in macro code, in a program with compressed references
+  (`@:hxmc.compact`: their fields reach only addresses below 32 GB, and the
+  heap takes that range), for files under 64 KB (a mapping's pages are
+  never freed, a copy in the heap is) or of 2 GB or more, and for what is
+  not a regular file (pipes, `/proc`'s files).
+- **On Windows**, the view counts in the commit charge, not in the working
+  set.
+
 ## Debugging
 
 - **Backtraces and breakpoints.** Build with `-debug` for DWARF lines and a
@@ -575,6 +620,15 @@ Natively this costs nothing until it happens: the access faults and a
 fault handler turns the fault into a throw. A fault that is not a null
 access still kills the process. On WebAssembly each access is tested
 instead.
+
+### Maps and threads
+
+A map used by several threads at once, one of them writing, needs a lock
+(a `sys.thread.Mutex`), as on every target. Without one, hxmc's maps
+throw where the race happens: `"concurrent map writes"`, `"concurrent map
+read and map write"` or `"concurrent map access"`, as Go's maps fail.
+They catch most such races, not all, and never read or write outside their
+own arrays ([hxmc.md](hxmc.md#maps-and-threads)).
 
 ## Known limitations
 
