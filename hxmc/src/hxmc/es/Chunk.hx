@@ -213,7 +213,7 @@ class Lowering implements Lower.Resolve {
 	public function splitKey(name:String):Ex return ex(ERef(RSplitKey(name)));
 
 	public function inSplit<R>(s:SplitPoint, f:Int->R):R {
-		var id = chunk.fileOfSplit(s), caller = file;
+		var id = chunk.splitImports.fileOfSplit(s), caller = file;
 		file = id;
 		var r = f(id);
 		file = caller;
@@ -307,6 +307,8 @@ class Chunk {
 	final tsDecls:TsDeclarations;
 	// the properties as accessors (Accessors)
 	final accessors:Accessors;
+	// the splits' loading (SplitImports)
+	final splitImports:SplitImports;
 	final hotItems:Array<{
 		file:OutFile,
 		item:Item,
@@ -340,6 +342,7 @@ class Chunk {
 		placement = new StaticsPlacement(this);
 		tsDecls = new TsDeclarations(this);
 		accessors = new Accessors(this);
+		splitImports = new SplitImports(this);
 		for (c in splits.chunks) files.push(new OutFile(files.length, c));
 		// (modules: the entry is the main module's file, when they have one path)
 		if (modules) files[0].path = Path.withoutDirectory(com.file);
@@ -802,7 +805,7 @@ class Chunk {
 		var p = new Printer(tight);
 		if (names == null) names = f.names;
 		if (tsOut) p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), props);
-		if (modules) p.splitImport = id -> splitImport(f.id, id);
+		if (modules) p.splitImport = id -> splitImports.splitImport(f.id, id);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
@@ -907,150 +910,6 @@ class Chunk {
 
 	// the splits' keys in the runtime's table, by their names
 	final splitKeys = new Map<String, Sym>();
-
-	// (modules) the file of a split's code, which is lowered where it is called: what it uses that file's needs, not the
-	// caller's; what it uses of the runtime, the caller's, which imports it as it always does (replay)
-	function fileOfSplit(s:SplitPoint):Int return Lambda.find(files, x -> isSplit(x) && x.chunk == s.chunk).id;
-
-	// the files files reach through what they import
-	function reach(roots:Array<Int>):Map<Int, Bool> {
-		var seen = new Map<Int, Bool>();
-		var stack = roots.copy();
-		while (stack.length > 0) {
-			var i = stack.pop();
-			if (seen.exists(i)) continue;
-			seen.set(i, true);
-			for (d in files[i].deps) stack.push(d);
-		}
-		return seen;
-	}
-
-	// (modules) a split's call, printed in file `from`: the modules its code needs (`import()`, of their paths as
-	// the file has them) and the bindings of them its code uses, that file does not have (`[{ A, B }, , { C }]`); the
-	// modules of the split's types nothing of those imports, for what they run. In order, one after the other, where two
-	// are of a cycle (which one runs first decides which defines its classes first); at once otherwise
-	function splitImport(current:Int, id:Int):{load:String, pattern:String} {
-		var f = files[id], caller = files[current];
-		var names = new Map<Int, Array<Sym>>();
-		for (s => from in f.needs) if (from > 0 && from != current && caller.needs.get(s) != from) {
-			var l = names.get(from);
-			if (l == null) names.set(from, l = []);
-			l.push(s);
-		}
-		// (what has run when a split runs: what the entry imports, what the calling module does)
-		var before = reach([0, current]);
-		var list = [for (k in names.keys()) k];
-		list.sort((a, b) -> a - b);
-		var loaded = [for (k => v in before) k => v];
-		for (k in reach(list).keys()) loaded.set(k, true);
-		for (t in f.chunk.types) {
-			var item = byPath.get(dot(tPath(t.t)));
-			if (item != null && item.file > 0 && !loaded.exists(item.file) && hasValue(files[item.file])) {
-				list.push(item.file);
-				for (k in reach([item.file]).keys()) loaded.set(k, true);
-			}
-		}
-		if (list.length == 0) return {load: "Promise.resolve()", pattern: ""};
-		// (those that have run: only their bindings, at once; the others in the order the entry's are in, first the modules
-		// of the classes that would run before their super classes', until none does)
-		var ran = list.filter(i -> before.exists(i));
-		var fresh = list.filter(i -> !before.exists(i));
-		var fixes:Array<Int> = [];
-		for (round in 0...20) {
-			var late = lateIn(fixes.concat(fresh.filter(i -> !fixes.contains(i))), before);
-			var added = false;
-			for (i in late) if (!fixes.contains(i)) {
-				fixes.push(i);
-				added = true;
-			}
-			if (!added) break;
-		}
-		fresh = fixes.concat(fresh.filter(i -> !fixes.contains(i)));
-		// (one after the other where two are of a cycle, which one runs first deciding which defines its classes first)
-		var chain = fixes.length > 0;
-		var reaches = [for (i in fresh) i => reach([i])];
-		for (a in fresh) for (b in fresh) if (a != b && reaches[a].exists(b) && reaches[b].exists(a)) chain = true;
-		var comma = "," + sp(" ");
-		var arrow = sp(" ") + "=>" + sp(" ");
-		// (`[{ A, B }, , { C }]`: a module of none of them a hole; one the file names otherwise `{ A: A$1 }`)
-		function partsOf(l:Array<Int>):Array<String> return [for (i in l) {
-			var n = names.get(i);
-			if (n == null) "" else {
-				var b = [for (s in n) {
-					var a = caller.alias.get(s);
-					a == null ? s.name : s.name + ":" + sp(" ") + a;
-				}];
-				b.sort(Reflect.compare);
-				"{" + sp(" ") + b.join(comma) + sp(" ") + "}";
-			}
-		}];
-		function pattern(parts:Array<String>):String {
-			parts = parts.copy();
-			while (parts.length > 0 && (parts[parts.length - 1] == "" || parts[parts.length - 1] == "[]")) parts.pop();
-			return "[" + parts.join(comma) + "]";
-		}
-		inline function imp(i:Int) return "import(" + Printer.quote(rel(caller.path, files[i].path)) + ")";
-		if (!chain) {
-			var all = ran.concat(fresh);
-			return {load: "Promise.all([" + [for (i in all) imp(i)].join(comma) + "])", pattern: pattern(partsOf(all))};
-		}
-		// (`import(a).then((m0) => import(b).then((m1) => [m0, m1]))`, beside those that have run)
-		var ms = [for (k in 0...fresh.length) "m" + k];
-		var seq = "[" + ms.join(comma) + "]" + (tsOut ? " as const" : "");
-		var k = fresh.length;
-		while (k-- > 0) seq = imp(fresh[k]) + ".then((" + ms[k] + ")" + arrow + seq + ")";
-		if (ran.length == 0) return {load: seq, pattern: pattern(partsOf(fresh))};
-		return {
-			load: "Promise.all([" + [for (i in ran) imp(i)].concat([seq]).join(comma) + "])",
-			pattern: pattern(partsOf(ran).concat([pattern(partsOf(fresh))]))
-		};
-	}
-
-	// (modules) the files of the classes whose super class's file has not run when theirs does, importing order's one
-	// after the other, where before's have run
-	function lateIn(order:Array<Int>, before:Map<Int, Bool>):Array<Int> {
-		var done = [for (k => v in before) k => v];
-		var fin = new Map<Int, Int>(), n = 0;
-		var started = new Map<Int, Bool>();
-		function visit(i:Int) {
-			if (started.exists(i) || done.exists(i)) return;
-			started.set(i, true);
-			for (d in files[i].deps) visit(d);
-			done.set(i, true);
-			fin.set(i, n++);
-		}
-		for (i in order) visit(i);
-		var out = [];
-		for (item in items) if (fin.exists(item.file)) switch item.t {
-			case TClassDecl(c = {clSuper: {cls: s}}) if (!hasClassFlag(c, CInterface)):
-				var other = byPath.get(dot(s.clPath));
-				if (other == null || other.file == item.file || before.exists(other.file)) continue;
-				var a = fin.get(other.file);
-				if ((a == null || a > fin.get(item.file)) && !out.contains(item.file)) out.push(item.file);
-			case _:
-		}
-		return out;
-	}
-
-	inline function sp(s:String):String return tight ? "" : s;
-
-	// the splits, in the order of the runtime's table; their keys in it: their names, their numbers (minified)
-	function splitList():Array<OutFile> return [for (f in files) if (isSplit(f)) f];
-
-	function nameSplitKeys() {
-		var l = splitList();
-		for (i in 0...l.length) {
-			var s = splitKeys.get(l[i].chunk.name);
-			if (s != null) s.name = tight ? Std.string(i) : Printer.quote(l[i].chunk.name);
-		}
-	}
-
-	// the runtime's table of the splits' files (without `.js`, which `load` adds): an object by name, an array (minified)
-	function splitTable(file:OutFile->String):String {
-		var l = splitList();
-		inline function f(o:OutFile) return ex(EStr(StringTools.endsWith(file(o), ".js") ? file(o).substr(0, file(o).length - 3) : file(o)));
-		return printer(files[0]).expr(tight ? ex(EArray([for (o in l) f(o)])) : ex(EObject([for (o in l) ({key: key(o.chunk.name), value: f(o)} : Prop)])), 1);
-	}
 
 	// ------------------------------------------------------------------ lowering
 
@@ -1446,7 +1305,7 @@ class Chunk {
 		if (dir != "") sys.FileSystem.createDirectory(dir);
 		tight = Gctx.definedValueSafe(com, "hxmc.js.minify") != "";
 		prepareFieldNames();
-		nameSplitKeys();
+		splitImports.nameSplitKeys();
 		if (tight) shorten();
 		var docs = [for (f in files) {
 			current = f.id;
@@ -1813,7 +1672,7 @@ class Chunk {
 			var suffix = min && minify == "aside" ? ".min.js" : ".js";
 			if (min) timed("shorten", shorten);
 			tight = min;
-			nameSplitKeys();
+			splitImports.nameSplitKeys();
 			// (each file's types: assembled as the file being lowered, what they use of other files its; printed in parallel)
 			var docs = [];
 			timed("assemble", () -> {
@@ -2005,7 +1864,7 @@ class Chunk {
 		// (the splits' files by name, where the main file is: in `$hx` as it is declared)
 		var values = new Map<String, String>();
 		if (splits.hasSplits()) {
-			values.set("files", splitTable(f -> f.file));
+			values.set("files", splitImports.splitTable(f -> f.file));
 			var base = Gctx.definedValueSafe(com, "hxmc.js.chunk_base");
 			if (base == "")
 				base = "typeof document != \"undefined\" && document.currentScript && document.currentScript.src || typeof __filename != \"undefined\" && require(\"url\").pathToFileURL(__filename).href || (/(?:https?|file):\\/\\/[^\\s)]*?(?=:\\d+:\\d+)/.exec(new Error().stack) || [\"\"])[0]";
