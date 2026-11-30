@@ -328,6 +328,7 @@ class Printer {
 				buf.add(tabs(indent) + label + ":" + nl());
 				statement(body);
 			case SClass(c):
+				implementsAliases(c);
 				buf.add(tabs(indent));
 				buf.add(classDecl(c));
 				buf.add(nl());
@@ -341,6 +342,10 @@ class Printer {
 			case SEnum(name, call, en, index):
 				enumDecl(name, call, en, index, false);
 			case SExport(inner):
+				switch inner.def {
+					case SClass(c): implementsAliases(c);
+					case _:
+				}
 				buf.add(tabs(indent) + "export ");
 				var old = indent;
 				indent = 0;
@@ -733,6 +738,35 @@ class Printer {
 		}
 	}
 
+	// (TypeScript) a class's interfaces, where TypeScript has them only by their module (`import("./b/I.ts").I`, the name being
+	// another's in the file), which `implements` cannot name: an alias of each, declared before the class; one TypeScript has
+	// as `any` (an extern's), left out
+	var implNames:Null<Array<Null<String>>> = null;
+
+	function implementsAliases(c:ClassDecl) {
+		implNames = null;
+		if (types == null || c.interfaces == null) return;
+		for (i in 0...c.interfaces.length) {
+			var t = types.type(c.interfaces[i]);
+			if (!StringTools.startsWith(t, "import(")) continue;
+			if (implNames == null) implNames = [for (_ in c.interfaces) null];
+			var n = "$implements_" + c.name.name + "_" + i;
+			buf.add(tabs(indent) + "type " + n + " = " + t + ";" + nl());
+			implNames[i] = n;
+		}
+	}
+
+	function implementsList(c:ClassDecl):Array<String> {
+		var out = [];
+		if (types != null && c.interfaces != null)
+			for (i in 0...c.interfaces.length) {
+				var t = implNames != null && implNames[i] != null ? implNames[i] : types.type(c.interfaces[i]);
+				if (t != "any") out.push(t);
+			}
+		implNames = null;
+		return out;
+	}
+
 	public function classDecl(c:ClassDecl):String {
 		var b = new StringBuf();
 		var tps = types != null && c.tparams != null ? c.tparams : null;
@@ -745,6 +779,8 @@ class Printer {
 				b.add(" extends " + paren(c.superClass, CALL));
 				if (types != null && c.superArgs != null && c.superArgs.length > 0) b.add("<" + [for (t in c.superArgs) types.type(t)].join(", ") + ">");
 			}
+			var impl = implementsList(c);
+			if (impl.length > 0) b.add(" implements " + impl.join(", "));
 			if (c.members.length == 0) {
 				b.add(sp(" {}"));
 				return b.toString();

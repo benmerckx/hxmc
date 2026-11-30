@@ -1295,7 +1295,8 @@ class Chunk {
 			members: members,
 			tparams: c.clParams,
 			superArgs: c.clSuper == null ? null : c.clSuper.params.toArray(),
-			isAbstract: hasClassFlag(c, CAbstract)
+			isAbstract: hasClassFlag(c, CAbstract),
+			interfaces: tsOut ? [for (i in c.clImplements) TInst(i.cls, i.params)] : null
 		};
 	}
 
@@ -3512,7 +3513,8 @@ class Chunk {
 							members: members,
 							tparams: d.tparams,
 							superArgs: d.superArgs,
-							isAbstract: d.isAbstract
+							isAbstract: d.isAbstract,
+							interfaces: d.interfaces
 						};
 						// (hot: its constructor asks js.Hot first; but js.Hot's)
 						var emitted:ClassDecl = hot == null || item.path == "js.Hot" ? hotDecl : {

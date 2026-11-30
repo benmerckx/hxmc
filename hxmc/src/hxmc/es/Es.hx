@@ -244,6 +244,8 @@ enum VarKind {
 	@:optional public var tparams:Null<TypeParams>;
 	@:optional public var superArgs:Null<Array<T>>;
 	@:optional public var isAbstract:Null<Bool>;
+	// (TypeScript) the interfaces it implements, as Haxe has them
+	@:optional public var interfaces:Null<Array<T>>;
 }
 
 enum Member {
