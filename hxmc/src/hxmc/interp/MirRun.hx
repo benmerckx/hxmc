@@ -26,38 +26,40 @@ import hxmc.unsafe.Ptr;
 class MirRun {
 	// the program's arguments (--run's after its module)
 	static var args:Array<String> = [];
+	// the compilation's main file (programPath)
+	static var mainFile:Null<String> = null;
 
-	// whether the compilation is one rewrite made (generateHook: run)
+	// whether the compilation is one select made (generateHook: run)
 	public static function selected(com:context.Common.CommonContext):Bool
 		return core.Define.rawDefinedValueSafe(com.defines, HaxeMain.RUN) == "mir";
 
-	// the command line with -D hxmc.run=mir (HaxeMain.runEngine): --interp and
-	// --run as an hxmc compile that ends here (generateHook: run; the define stays)
-	public static function rewrite(argv:Array<String>):Array<String> {
-		var out = [];
-		var i = 0;
-		while (i < argv.length) {
-			var a = argv[i];
-			if (a == "--interp") {
-				i++;
-				continue;
-			}
-			if (a == "--run" && i + 1 < argv.length) {
-				out.push("-main");
-				out.push(argv[i + 1]);
-				args = argv.slice(i + 2);
-				break;
-			}
-			out.push(a);
-			i++;
-		}
+	// --interp and --run (which the port makes --main and --interp) once the
+	// part's arguments are in, wherever they were written (compiler.Args.
+	// processedArgsHook): the program a build for hxmc instead of Eval (its
+	// std, not Eval's; hxmc.interp's code, not interp's), run here once typed
+	// (generateHook: run; the define stays, for the program's #if)
+	public static function select(com:context.Common.CommonContext, actx:compiler.ParsedArg.ArgContext, hxmcStd:Null<String>) {
+		if (!actx.interp) return;
+		if (hxmcStd == null) throw new core.ds.ArgumentError("-D " + HaxeMain.RUN + "=mir: hxmc's std is unknown (HXMC_STD)");
+		com.platform = core.Globals.Platform.Cross; // (--interp's Eval)
+		context.Common.setCustomTarget(com, "hxmc", "");
+		core.Define.rawUndefine(com.defines, "interp");
+		actx.interp = false;
+		context.Common.externalDefine(com, "hxmc.interp");
 		// (a compiler linked against glibc: the program's layouts are that mode's)
 		var t = Platform.target();
-		return out.concat(["--custom-target", "hxmc", "-D", "hxmc.interp"]).concat(t == 7 || t == 8 ? ["-D", "hxmc.libc=glibc"] : []);
+		if (t == 7 || t == 8) context.Common.externalDefineValue(com, "hxmc.libc", "glibc");
+		// hxmc's std last, as for --custom-target hxmc (HaxeMain), without its
+		// hxmc-portable (another target's, which the command line had)
+		var portable = haxe.io.Path.addTrailingSlash(hxmcStd + "/hxmc-portable");
+		com.classPaths.modifyInplace(cp -> haxe.io.Path.addTrailingSlash(cp.path) == portable ? [] : [cp]);
+		com.classPaths.add(new core.ClassPath.DirectoryClassPath(haxe.io.Path.addTrailingSlash(hxmcStd), User));
+		args = com.partScope.runtimeArgs;
 	}
 
 	@:hxmc.unsafe(gc) public static function run(com:context.Common.CommonContext) {
 		if (com.main.mainPath == null) throw "a program needs an entry point: -main <module>";
+		mainFile = com.main.mainFile;
 		hxmc.ir.Lower.simdScalar = true;
 		var mainClass = context.Common.getEntryPoint(com).cls;
 		var o = Options.read(com);
@@ -415,6 +417,11 @@ class MirRun {
 		hxmc.rt.EvalCompat.on = order;
 		Tier.lock.release();
 		Tier.unroot(f, regs, refs);
+	}
+
+	@:hxmc.export("hxmc_mir_run_program_path") static function programPath():Null<String> {
+		// (as Eval's Sys.programPath: EvalStdLibB.StdSys.programPath)
+		return mainFile == null ? null : core.Path.getFullPath(mainFile);
 	}
 
 	@:hxmc.unsafe(gc) static function setArgs() {

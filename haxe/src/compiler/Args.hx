@@ -433,6 +433,9 @@ class Args {
 	/** Apply a single-part [parsed_arg list] to [com], returning the populated
 		[arg_context].  Higher-level concerns ([Next], [Each], [AddLib] expansion,
 		hxml expansion) are handled by [Compiler.HighLevel.process_params]. */
+	// port: hxmc.HaxeMain's, once a part's arguments are in (all of them, from the command line and its hxml files): -D hxmc.run=mir makes --interp and --run a build for hxmc run on the Mir interpreter. Always null in the compiler itself.
+	public static var processedArgsHook:Null<(CommonContext, ArgContext) -> Void> = null;
+
 	public static function processArgs(com:CommonContext):ArgContext {
 		var actx:ArgContext = {
 			classes: [{pack: [], name: "Std"}],
@@ -614,6 +617,8 @@ class Args {
 				});
 		}
 		for (arg in (com.parsedArgs : Array<ParsedArg>)) processOne(arg);
+		// port: processedArgsHook's
+		if (processedArgsHook != null) processedArgsHook(com, actx);
 		if (com.platform == Platform.Cpp
 			&& !Defines.defined(com.defines, Defines.DisableUnicodeStrings)
 			&& !Defines.defined(com.defines, Defines.HxcppSmartStrings)) Defines.define(com.defines, Defines.HxcppSmartStrings);

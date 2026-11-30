@@ -1246,8 +1246,13 @@ links into itself (`macro.Loader`), each function compiled for the
 interpreter the first time it is called (below), and the std's functions the
 compiler has alike (the same fingerprint, from the compiler's own table:
 `macro.HostTable`) run as its native code. Macro values are the compiler's
-own (`MacroApi.MacroNativeValues`). `-D hxmc.run=mir` runs
-`--interp`/`--run` programs the same way, with hxmc's semantics.
+own (`MacroApi.MacroNativeValues`). `-D hxmc.run=mir` (or `HXMC_RUN=mir`) runs
+`--interp`/`--run` programs the same way, with hxmc's semantics. The choice is
+made once a part's arguments are applied, hxml files included
+(`compiler.Args.processedArgsHook`, `HaxeMain.runEngine`): the part becomes a
+build for hxmc (`hxmc.interp` instead of `interp`, hxmc's std) that
+`MirRun.run` runs instead of writing. `Sys.programPath()` gives Eval's answer,
+the main file's full path (`hxmc.RunHost`).
 
 A native build of a program that has `hxmc.interp.MirMacros` (the
 compiler, `hxmc.HaxeMain`, and the tool) is a Mir host (`Options.mirHost`;
