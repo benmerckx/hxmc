@@ -1811,132 +1811,9 @@ class Chunk {
 					if (tsOut) body.push(exp(st(SInterface(item.sym, c))));
 					continue;
 				case TClassDecl(c):
-					var d = item.decl;
-					var head:Array<Member> = [];
-					if (names && !c.clKind.match(KAbstractImpl(_))) head.push(MField(KComputed(rt("name")), ex(EStr(item.path)), true, null));
-					if (runtimeInterfaces && c.clImplements.length > 0)
-						// (a getter: the interfaces may be defined later, a module of a cycle)
-						head.push(MMethod(KComputed(rt("interfaces")), {params: [], rest: false, arrow: false, body: [st(SReturn(ex(EArray([for (i in c.clImplements) type(TClassDecl(i.cls), c.clPos)]))))]}, true, MkGet));
-					if (properties) {
-						var a = codegen.Codegen.getProperties(c.clFields.toArray().filter(accessors.reflected));
-						if (a.length > 0) head.push(MField(KComputed(rt("properties")), ex(EObject([for (x in a) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
-						var s = codegen.Codegen.getProperties(c.clStatics.toArray().filter(accessors.reflected));
-						if (s.length > 0) head.push(MField(KComputed(rt("staticProperties")), ex(EObject([for (x in s) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
-					}
-					switch Texpr.buildMetadata(com.basic, item.t) {
-						case null:
-						// (not where the class has it already, Haxe's filters')
-						case m if (!c.clStatics.exists("__meta__")): head.push(MField(KName("__meta__"), lowerNow(l -> l.expr(m)), true, TDynamic(null)));
-						case _:
-					}
-					// (the statics assigned later, and those without a value: declared before `__init__`, which may
-					// assign them, as Haxe has it)
-					var later:Array<Member> = [];
-					for (f in item.statics) {
-						var v = item.values.get(f);
-						if (!item.inBody.get(f) && modules && !item.atEnd.exists(f)) {
-							for (m in lazy(item, f, v)) later.push(m);
-						} else if (!item.inBody.get(f)) {
-							head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
-							// (TypeScript: assigned from outside the class, past `protected` and `readonly`; modules: after the file's
-							// classes)
-							var self = ex(EId(item.sym));
-							var target = !tsOut ? Lower.field(self, f.cfName, sns(c))
-								: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
-								: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
-								: Lower.field(self, f.cfName, sns(c));
-							// (TypeScript: and its value, lowered as code outside the class: past `protected` too)
-							if (tsOut) v = lowerNow(l -> {
-								l.cls = null;
-								l.prepare(f.cfExpr);
-								l.expr(f.cfExpr);
-							});
-							(modules ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
-						} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(accessors.staticMember(c, f, v));
-						else later.push(accessors.staticMember(c, f, v));
-					}
-					var init = item.init;
-					if (init != null && item.initInBody) head.push(MStaticBlock(init));
-					else if (init != null && !item.initLate) {
-						after.push(st(SComment(item.path + ".__init__")));
-						for (s in initStatements(init)) after.push(s);
-					}
-					// (TypeScript: a static of an ancestor's name, which Haxe lets differ and TypeScript's class checks as its own)
-					var members = head.concat(later).concat(accessors.accessorMembers(item, c, d.members));
-					var after:Array<Prop> = [];
-					// (modules: an abstract's implementation an object of its functions, where it can be: abstracts)
-					var asConst = false;
-					var object = switch c.clKind {
-						case KAbstractImpl(a) if (modules && abstractTypes.exists(a)):
-							// (TypeScript: an enum abstract's values, constants of their own types)
-							var consts = new Map<String, Ex>();
-							if (tsOut) for (f in c.clStatics) {
-								var e = enumValueEx(a, f, d.name.name);
-								if (e != null) consts.set(f.cfName, e);
-							}
-							var o = objectOf(members, after, consts);
-							if (o == null) abstractClasses.set(a, true);
-							// (an enum abstract's values the program has inline only: its object's still, first)
-							if (o != null) {
-								var missing = [
-									for (v in Casts.enumFields(a))
-										if (!Lambda.exists(o, p -> p.key.match(KName(_ == v.name => true) | KField(_ == v.name => true, _))))
-											({key: KName(v.name), value: enumConstEx(a, v.c, d.name.name, v.name)} : Prop)
-								];
-								o = missing.concat(o);
-							}
-							// (`as const`: where nothing assigns its statics, an enum abstract's: its values' types as they are)
-							if (o != null && tsOut && consts.iterator().hasNext() && after.length == 0 && !Lambda.exists(members, m -> switch m {
-								case MProtected(MField(KField(n, _) | KName(n), _, true, _)) | MField(KField(n, _) | KName(n), _, true, _): !consts.exists(n);
-								case _: false;
-							}))
-								asConst = true;
-							o;
-						case _: null;
-					}
-					if (object != null) {
-						hotObject = object;
-						var init = ex(EObject(object));
-						if (asConst) init = ex(EAsType(init, "const"));
-						body.push(exp(st(SVar(VConst, [{name: d.name, init: init}]))));
-						for (p in after) body.push(st(SExpr(ex(EAssign("=", switch p.key {
-							case KField(n, ns): Lower.field(ex(EId(d.name)), n, ns);
-							case KName(n): Lower.member(ex(EId(d.name)), n);
-							case KString(n): ex(EIndex(ex(EId(d.name)), ex(EStr(n))));
-							case KComputed(k): ex(EIndex(ex(EId(d.name)), k));
-							case KPrivate(_): throw "assert";
-						}, p.value)))));
-					} else {
-						if (tsOut && staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
-						hotDecl = {
-							name: d.name,
-							superClass: d.superClass,
-							members: members,
-							tparams: d.tparams,
-							superArgs: d.superArgs,
-							isAbstract: d.isAbstract,
-							interfaces: d.interfaces
-						};
-						// (hot: its constructor asks js.Hot first; but js.Hot's)
-						var emitted:ClassDecl = hot == null || item.path == "js.Hot" ? hotDecl : {
-							name: hotDecl.name,
-							superClass: hotDecl.superClass,
-							members: patcher.hotConstructor(hotDecl, hotDecl.members)
-						};
-						body.push(exp(st(SClass(emitted))));
-					}
-					// (Type.getInstanceFields: the variables on the prototype, `null` until an instance has its own, as Genjs has them)
-					if (instanceFields) {
-						var vars:Array<Prop> = [
-							for (f in c.clFields)
-								if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) ({key: fieldKey(f.cfName, ins(c)), value: ex(ENull)} : Prop)
-						];
-						if (vars.length > 0)
-							body.push(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")), [ex(EMember(ex(EId(item.sym)), "prototype")), ex(EObject(vars))])))));
-					}
-					if (resolveClass && !c.clKind.match(KAbstractImpl(_)))
-						body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
-					expose(body, exposed, c, item);
+					var r = classDecl(body, item, c, after, deferredStatics, exposed);
+					hotDecl = r.decl;
+					hotObject = r.object;
 				case TEnumDecl(e):
 					hotEnumArgs = enumDecl(body, item, e, names || refs.exists("Type.getEnumName"));
 					if (resolveEnum) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
@@ -1964,6 +1841,152 @@ class Chunk {
 			for (i in 0...types.length) body.insert(i, types[i]);
 		}
 		return body;
+	}
+
+	// a class's members: its head (the runtime's name, interfaces, properties, `__meta__`), its statics where they can be in its
+	// body (the others assigned after the file's classes: `after`, modules, else `deferredStatics`), its `__init__` (in its
+	// body, else after the file's classes), its accessors
+	function classMembers(item:Item, c:TClass, after:Array<St>, deferredStatics:Array<St>):Array<Member> {
+		var head:Array<Member> = [];
+		if (names && !c.clKind.match(KAbstractImpl(_))) head.push(MField(KComputed(rt("name")), ex(EStr(item.path)), true, null));
+		if (runtimeInterfaces && c.clImplements.length > 0)
+			// (a getter: the interfaces may be defined later, a module of a cycle)
+			head.push(MMethod(KComputed(rt("interfaces")), {params: [], rest: false, arrow: false, body: [st(SReturn(ex(EArray([for (i in c.clImplements) type(TClassDecl(i.cls), c.clPos)]))))]}, true, MkGet));
+		if (properties) {
+			var a = codegen.Codegen.getProperties(c.clFields.toArray().filter(accessors.reflected));
+			if (a.length > 0) head.push(MField(KComputed(rt("properties")), ex(EObject([for (x in a) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
+			var s = codegen.Codegen.getProperties(c.clStatics.toArray().filter(accessors.reflected));
+			if (s.length > 0) head.push(MField(KComputed(rt("staticProperties")), ex(EObject([for (x in s) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
+		}
+		switch Texpr.buildMetadata(com.basic, item.t) {
+			case null:
+			// (not where the class has it already, Haxe's filters')
+			case m if (!c.clStatics.exists("__meta__")): head.push(MField(KName("__meta__"), lowerNow(l -> l.expr(m)), true, TDynamic(null)));
+			case _:
+		}
+		// (the statics assigned later, and those without a value: declared before `__init__`, which may
+		// assign them, as Haxe has it)
+		var later:Array<Member> = [];
+		for (f in item.statics) {
+			var v = item.values.get(f);
+			if (!item.inBody.get(f) && modules && !item.atEnd.exists(f)) {
+				for (m in lazy(item, f, v)) later.push(m);
+			} else if (!item.inBody.get(f)) {
+				head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
+				// (TypeScript: assigned from outside the class, past `protected` and `readonly`; modules: after the file's
+				// classes)
+				var self = ex(EId(item.sym));
+				var target = !tsOut ? Lower.field(self, f.cfName, sns(c))
+					: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
+					: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
+					: Lower.field(self, f.cfName, sns(c));
+				// (TypeScript: and its value, lowered as code outside the class: past `protected` too)
+				if (tsOut) v = lowerNow(l -> {
+					l.cls = null;
+					l.prepare(f.cfExpr);
+					l.expr(f.cfExpr);
+				});
+				(modules ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
+			} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(accessors.staticMember(c, f, v));
+			else later.push(accessors.staticMember(c, f, v));
+		}
+		var init = item.init;
+		if (init != null && item.initInBody) head.push(MStaticBlock(init));
+		else if (init != null && !item.initLate) {
+			after.push(st(SComment(item.path + ".__init__")));
+			for (s in initStatements(init)) after.push(s);
+		}
+		// (TypeScript: a static of an ancestor's name, which Haxe lets differ and TypeScript's class checks as its own)
+		return head.concat(later).concat(accessors.accessorMembers(item, c, item.decl.members));
+	}
+
+	// (modules) an abstract's implementation as an object of its functions, where it can be one (null: a class, abstractClasses);
+	// `assigned`: its statics assigned after it; `asConst`: TypeScript's `as const`, an enum abstract's values as their own types
+	function implObject(c:TClass, d:ClassDecl, members:Array<Member>, assigned:Array<Prop>):{object:Null<Array<Prop>>, asConst:Bool} {
+		var asConst = false;
+		var object = switch c.clKind {
+			case KAbstractImpl(a) if (modules && abstractTypes.exists(a)):
+				// (TypeScript: an enum abstract's values, constants of their own types)
+				var consts = new Map<String, Ex>();
+				if (tsOut) for (f in c.clStatics) {
+					var e = enumValueEx(a, f, d.name.name);
+					if (e != null) consts.set(f.cfName, e);
+				}
+				var o = objectOf(members, assigned, consts);
+				if (o == null) abstractClasses.set(a, true);
+				// (an enum abstract's values the program has inline only: its object's still, first)
+				if (o != null) {
+					var missing = [
+						for (v in Casts.enumFields(a))
+							if (!Lambda.exists(o, p -> p.key.match(KName(_ == v.name => true) | KField(_ == v.name => true, _))))
+								({key: KName(v.name), value: enumConstEx(a, v.c, d.name.name, v.name)} : Prop)
+					];
+					o = missing.concat(o);
+				}
+				// (`as const`: where nothing assigns its statics, an enum abstract's: its values' types as they are)
+				if (o != null && tsOut && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
+					case MProtected(MField(KField(n, _) | KName(n), _, true, _)) | MField(KField(n, _) | KName(n), _, true, _): !consts.exists(n);
+					case _: false;
+				}))
+					asConst = true;
+				o;
+			case _: null;
+		}
+		return {object: object, asConst: asConst};
+	}
+
+	// a class's declaration in its file: a class, or (modules) an abstract's implementation as an object; then what the
+	// runtime has of it (instance fields, the class by name) and what it exposes. For hot reload: the class or object written
+	function classDecl(body:Array<St>, item:Item, c:TClass, after:Array<St>, deferredStatics:Array<St>, exposed:Array<St>):{decl:Null<ClassDecl>, object:Null<Array<Prop>>} {
+		var d = item.decl;
+		var members = classMembers(item, c, after, deferredStatics);
+		var assigned:Array<Prop> = [];
+		var o = implObject(c, d, members, assigned);
+		var object = o.object, asConst = o.asConst;
+		var hotDecl:Null<ClassDecl> = null;
+		if (object != null) {
+			var init = ex(EObject(object));
+			if (asConst) init = ex(EAsType(init, "const"));
+			body.push(exp(st(SVar(VConst, [{name: d.name, init: init}]))));
+			for (p in assigned) body.push(st(SExpr(ex(EAssign("=", switch p.key {
+				case KField(n, ns): Lower.field(ex(EId(d.name)), n, ns);
+				case KName(n): Lower.member(ex(EId(d.name)), n);
+				case KString(n): ex(EIndex(ex(EId(d.name)), ex(EStr(n))));
+				case KComputed(k): ex(EIndex(ex(EId(d.name)), k));
+				case KPrivate(_): throw "assert";
+			}, p.value)))));
+		} else {
+			if (tsOut && staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
+			hotDecl = {
+				name: d.name,
+				superClass: d.superClass,
+				members: members,
+				tparams: d.tparams,
+				superArgs: d.superArgs,
+				isAbstract: d.isAbstract,
+				interfaces: d.interfaces
+			};
+			// (hot: its constructor asks js.Hot first; but js.Hot's)
+			var emitted:ClassDecl = hot == null || item.path == "js.Hot" ? hotDecl : {
+				name: hotDecl.name,
+				superClass: hotDecl.superClass,
+				members: patcher.hotConstructor(hotDecl, hotDecl.members)
+			};
+			body.push(exp(st(SClass(emitted))));
+		}
+		// (Type.getInstanceFields: the variables on the prototype, `null` until an instance has its own, as Genjs has them)
+		if (instanceFields) {
+			var vars:Array<Prop> = [
+				for (f in c.clFields)
+					if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) ({key: fieldKey(f.cfName, ins(c)), value: ex(ENull)} : Prop)
+			];
+			if (vars.length > 0)
+				body.push(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")), [ex(EMember(ex(EId(item.sym)), "prototype")), ex(EObject(vars))])))));
+		}
+		if (resolveClass && !c.clKind.match(KAbstractImpl(_)))
+			body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
+		expose(body, exposed, c, item);
+		return {decl: hotDecl, object: object};
 	}
 
 	// the bindings later files take from the file (`exported`), then main's code
