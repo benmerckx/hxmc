@@ -259,6 +259,8 @@ class KernelCheck {
 					// (a handle: a value, also over a Ptr, that only a C result makes)
 					if (a.aMeta.length > 0 && Lower.hasMeta(":hxmc.handle", a.aMeta)) return false;
 					if (core.Meta.has(core.Meta.CoreType, a.aMeta)) return false;
+					// (a selector: an interned name, over a Ptr no code reads through)
+					if (a.aPath.name == "Selector" && a.aPath.pack.join(".") == "hxmc.objc") return false;
 					// (one abstract at a time: getUnderlyingType goes past Ptr)
 					t = core.TFunctions.applyParams(a.aParams, pl, a.aThis);
 				case TInst(c, _):

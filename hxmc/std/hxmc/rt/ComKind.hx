@@ -564,21 +564,9 @@ class ComKind {
 	}
 
 	// s's units at p (n of them), and a NUL
-	@:hxmc.unsafe(gc) static function copyUnits(s:String, p:Ptr) {
-		var n = Str.len(s);
-		if (Str.isOne(s)) {
-			var c:Ptr = Str.chars1(s);
-			for (i in 0...n)
-				Mem.setI16(p, 2 * i, Mem.getU8(c, i));
-		} else if (n > 0) LibC.memcpy(p, Str.chars2(s), (2 * n : I64));
-		Mem.setI16(p, 2 * n, 0);
-	}
-
-	// the string of n units at p
-	@:hxmc.unsafe(gc) static function ofUnits(p:Ptr, n:Int):String {
-		var r = Str.make2(n);
-		if (n > 0) LibC.memcpy(Str.chars2(r), p, (2 * n : I64));
-		return Repr.fitsOne(Str.chars2(r), 0, n) ? Str.range(r, 0, n) : r;
+	@:hxmc.unsafe static function copyUnits(s:String, p:Ptr) {
+		hxmc.unsafe.Utf16.copyUnits(s, p);
+		Mem.setI16(p, 2 * Str.len(s), 0);
 	}
 
 	// an LPCWSTR of s for the call (malloc'd: rt_com_wstr_free after it; null for null)
@@ -598,7 +586,7 @@ class ComKind {
 		var n = 0;
 		while (Mem.getU16(p, 2 * n) != 0)
 			n++;
-		return ofUnits(p, n);
+		return hxmc.unsafe.Utf16.ofUnits(p, n);
 	}
 
 	// an [out] LPWSTR (CoTaskMemAlloc's): its string, the memory freed
@@ -637,7 +625,7 @@ class ComKind {
 	// kept; null: an empty string, as COM reads it)
 	@:hxmc.unsafe(gc) @:hxmc.host("rt_com_bstr_string") static function bstrString(p:Ptr):String {
 		if (p.isNull()) return "";
-		return ofUnits(p, Mem.getI32(p, -4) >>> 1);
+		return hxmc.unsafe.Utf16.ofUnits(p, Mem.getI32(p, -4) >>> 1);
 	}
 
 	// an [out] BSTR: its string, the BSTR freed
