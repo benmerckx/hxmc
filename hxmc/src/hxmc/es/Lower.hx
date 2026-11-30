@@ -18,7 +18,7 @@ import hxmc.es.Es.EsTools.*;
 using core.ds.VectorTools;
 
 // What a lowering needs from the program, which it may not change (lowerings run in parallel): its answers are
-// references (Ref) Chunk resolves as it prints, and what the lowering used, recorded (Chunk.Unit, which Chunk replays
+// references (Ref) Generator resolves as it prints, and what the lowering used, recorded (Lowering, which Generator replays
 // in the program's order once all are lowered: the files' imports, the runtime's parts, the names in use).
 interface Resolve {
 	// a type as a value (its binding, an extern's native path)
@@ -1117,7 +1117,7 @@ class Lower {
 		}
 		// (TypeScript: as the function takes them; a generic enum's constructor as a function, of which TypeScript infers
 		// none of the type arguments from the other's)
-		// (an abstract's method: its `this` the abstract, as Chunk.abstractThis declares it)
+		// (an abstract's method: its `this` the abstract, as Generator.abstractThis declares it)
 		var self = switch callee.eexpr {
 			case TField(_, FStatic({clKind: KAbstractImpl(a)}, cf)) if (ts && hasClassFieldFlag(cf, CfImpl) && !hasClassFieldFlag(cf, CfAbstractConstructor)
 				&& Casts.branded(a)):

@@ -29,13 +29,13 @@ using core.ds.VectorTools;
 // into a common chunk of their own). A type no code reaches (kept, or used
 // by reflection only) goes into main.
 class Splits {
-	public final main:SplitChunk;
-	public final chunks:Array<SplitChunk> = [];
+	public final main:Chunk;
+	public final chunks:Array<Chunk> = [];
 	public final splits:Array<SplitPoint> = [];
 	public final types:Array<TypeInfo> = [];
 
 	final byKey = new StringMap<TypeInfo>();
-	final byName = new StringMap<SplitChunk>();
+	final byName = new StringMap<Chunk>();
 	final com:Gctx;
 
 	// the types the generated code refers to by name without the typed tree
@@ -47,7 +47,7 @@ class Splits {
 
 	public function new(com:Gctx) {
 		this.com = com;
-		main = new SplitChunk(0, null);
+		main = new Chunk(0, null);
 		chunks.push(main);
 		for (t in com.types) {
 			var info = new TypeInfo(t, types.length);
@@ -159,7 +159,7 @@ class Splits {
 		if (fn.tfArgs.length != 0) Error.abort("js.Bundle.split: the initializer takes no arguments", args[1].epos);
 		var chunk = byName.get(name);
 		if (chunk == null) {
-			chunk = new SplitChunk(chunks.length, name);
+			chunk = new Chunk(chunks.length, name);
 			chunks.push(chunk);
 			byName.set(name, chunk);
 		}
@@ -278,7 +278,7 @@ class Splits {
 	// --- the chunks ---
 
 	// the types c's code reaches, and the chunks it loads
-	function reach(c:SplitChunk) {
+	function reach(c:Chunk) {
 		var seen = new Map<Int, Bool>(), stack = c.roots.copy();
 		while (stack.length > 0) {
 			var t = stack.pop();
@@ -297,7 +297,7 @@ class Splits {
 	// never runs) under main
 	function dominators() {
 		var order = [], visited = new Map<Int, Bool>();
-		function dfs(c:SplitChunk) {
+		function dfs(c:Chunk) {
 			visited.set(c.id, true);
 			for (k in c.loads) if (!visited.exists(k.id)) dfs(k);
 			order.push(c);
@@ -306,14 +306,14 @@ class Splits {
 		order.reverse();
 		var rpo = new Map<Int, Int>();
 		for (i in 0...order.length) rpo.set(order[i].id, i);
-		var preds = new Map<Int, Array<SplitChunk>>();
+		var preds = new Map<Int, Array<Chunk>>();
 		for (c in order) for (k in c.loads) {
 			if (!preds.exists(k.id)) preds.set(k.id, []);
 			preds.get(k.id).push(c);
 		}
-		var idom = new Map<Int, SplitChunk>();
+		var idom = new Map<Int, Chunk>();
 		idom.set(main.id, main);
-		function intersect(a:SplitChunk, b:SplitChunk):SplitChunk {
+		function intersect(a:Chunk, b:Chunk):Chunk {
 			while (a != b) {
 				while (rpo.get(a.id) > rpo.get(b.id)) a = idom.get(a.id);
 				while (rpo.get(b.id) > rpo.get(a.id)) b = idom.get(b.id);
@@ -325,7 +325,7 @@ class Splits {
 			changed = false;
 			for (c in order) {
 				if (c == main) continue;
-				var d:Null<SplitChunk> = null;
+				var d:Null<Chunk> = null;
 				for (p in preds.get(c.id)) if (idom.exists(p.id)) d = d == null ? p : intersect(p, d);
 				if (idom.get(c.id) != d) {
 					idom.set(c.id, d);
@@ -338,14 +338,14 @@ class Splits {
 			c.parent = idom.exists(c.id) ? idom.get(c.id) : main;
 			c.parent.children.push(c);
 		}
-		function depth(c:SplitChunk, d:Int) {
+		function depth(c:Chunk, d:Int) {
 			c.depth = d;
 			for (k in c.children) depth(k, d + 1);
 		}
 		depth(main, 0);
 	}
 
-	static function lca(a:SplitChunk, b:SplitChunk):SplitChunk {
+	static function lca(a:Chunk, b:Chunk):Chunk {
 		while (a.depth > b.depth) a = a.parent;
 		while (b.depth > a.depth) b = b.parent;
 		while (a != b) {
@@ -450,8 +450,8 @@ class TypeInfo {
 	// the splits its code calls
 	public final calls:Array<SplitPoint> = [];
 	// the chunks whose code reaches it
-	public final users:Array<SplitChunk> = [];
-	public var chunk:Null<SplitChunk>;
+	public final users:Array<Chunk> = [];
+	public var chunk:Null<Chunk>;
 
 	public function new(t:ModuleType, index:Int) {
 		this.t = t;
@@ -467,7 +467,7 @@ class SplitPoint {
 	public final name:String;
 	public final call:TExpr;
 	public final fn:TFunc;
-	public final chunk:SplitChunk;
+	public final chunk:Chunk;
 	public var captures:Array<TVar> = [];
 
 	public function new(id, index, name, call, fn, chunk) {
@@ -480,7 +480,7 @@ class SplitPoint {
 	}
 }
 
-class SplitChunk {
+class Chunk {
 	public final id:Int;
 	// its splits' name (main: null)
 	public final name:Null<String>;
@@ -490,9 +490,9 @@ class SplitChunk {
 	public final roots:Array<TypeInfo> = [];
 	public final calls:Array<SplitPoint> = [];
 	// the chunks its code loads
-	public final loads:Array<SplitChunk> = [];
-	public var parent:Null<SplitChunk>;
-	public final children:Array<SplitChunk> = [];
+	public final loads:Array<Chunk> = [];
+	public var parent:Null<Chunk>;
+	public final children:Array<Chunk> = [];
 	public var depth = 0;
 	public final types:Array<TypeInfo> = [];
 	// the names it takes from the chunks above it, and gives the ones below
@@ -511,7 +511,7 @@ class SplitChunk {
 	}
 
 	// whether c is this chunk or one above it
-	public function sees(c:SplitChunk):Bool {
+	public function sees(c:Chunk):Bool {
 		var k = this;
 		while (k != null) {
 			if (k == c) return true;

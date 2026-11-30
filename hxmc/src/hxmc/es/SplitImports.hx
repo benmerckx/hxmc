@@ -5,23 +5,23 @@ import core.TFunctions.*;
 import hxmc.es.Splits;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 using StringTools;
 
 // the splits in the output (Splits decides what they hold): a split's call, as the file it is printed in loads it (modules:
 // the modules its code needs, `import()`, and the bindings it takes of them), and the runtime's table of the splits' files
-@:access(hxmc.es.Chunk)
+@:access(hxmc.es.Generator)
 class SplitImports {
-	final chunk:Chunk;
+	final gen:Generator;
 
-	public function new(chunk:Chunk) {
-		this.chunk = chunk;
+	public function new(gen:Generator) {
+		this.gen = gen;
 	}
 
 	// (modules) the file of a split's code, which is lowered where it is called: what it uses that file's needs, not the
 	// caller's; what it uses of the runtime, the caller's, which imports it as it always does (replay)
-	public function fileOfSplit(s:SplitPoint):Int return Lambda.find(chunk.files, x -> chunk.isSplit(x) && x.chunk == s.chunk).id;
+	public function fileOfSplit(s:SplitPoint):Int return Lambda.find(gen.files, x -> gen.isSplit(x) && x.chunk == s.chunk).id;
 
 	// the files files reach through what they import
 	function reach(roots:Array<Int>):Map<Int, Bool> {
@@ -31,7 +31,7 @@ class SplitImports {
 			var i = stack.pop();
 			if (seen.exists(i)) continue;
 			seen.set(i, true);
-			for (d in chunk.files[i].deps) stack.push(d);
+			for (d in gen.files[i].deps) stack.push(d);
 		}
 		return seen;
 	}
@@ -41,7 +41,7 @@ class SplitImports {
 	// modules of the split's types nothing of those imports, for what they run. In order, one after the other, where two
 	// are of a cycle (which one runs first decides which defines its classes first); at once otherwise
 	public function splitImport(current:Int, id:Int):{load:String, pattern:String} {
-		var f = chunk.files[id], caller = chunk.files[current];
+		var f = gen.files[id], caller = gen.files[current];
 		var names = new Map<Int, Array<Sym>>();
 		for (s => from in f.needs) if (from > 0 && from != current && caller.needs.get(s) != from) {
 			var l = names.get(from);
@@ -55,8 +55,8 @@ class SplitImports {
 		var loaded = [for (k => v in before) k => v];
 		for (k in reach(list).keys()) loaded.set(k, true);
 		for (t in f.chunk.types) {
-			var item = chunk.byPath.get(Chunk.dot(tPath(t.t)));
-			if (item != null && item.file > 0 && !loaded.exists(item.file) && chunk.hasValue(chunk.files[item.file])) {
+			var item = gen.byPath.get(Generator.dot(tPath(t.t)));
+			if (item != null && item.file > 0 && !loaded.exists(item.file) && gen.hasValue(gen.files[item.file])) {
 				list.push(item.file);
 				for (k in reach([item.file]).keys()) loaded.set(k, true);
 			}
@@ -100,14 +100,14 @@ class SplitImports {
 			while (parts.length > 0 && (parts[parts.length - 1] == "" || parts[parts.length - 1] == "[]")) parts.pop();
 			return "[" + parts.join(comma) + "]";
 		}
-		inline function imp(i:Int) return "import(" + Printer.quote(Chunk.rel(caller.path, chunk.files[i].path)) + ")";
+		inline function imp(i:Int) return "import(" + Printer.quote(Generator.rel(caller.path, gen.files[i].path)) + ")";
 		if (!chain) {
 			var all = ran.concat(fresh);
 			return {load: "Promise.all([" + [for (i in all) imp(i)].join(comma) + "])", pattern: pattern(partsOf(all))};
 		}
 		// (`import(a).then((m0) => import(b).then((m1) => [m0, m1]))`, beside those that have run)
 		var ms = [for (k in 0...fresh.length) "m" + k];
-		var seq = "[" + ms.join(comma) + "]" + (chunk.tsOut ? " as const" : "");
+		var seq = "[" + ms.join(comma) + "]" + (gen.tsOut ? " as const" : "");
 		var k = fresh.length;
 		while (k-- > 0) seq = imp(fresh[k]) + ".then((" + ms[k] + ")" + arrow + seq + ")";
 		if (ran.length == 0) return {load: seq, pattern: pattern(partsOf(fresh))};
@@ -126,15 +126,15 @@ class SplitImports {
 		function visit(i:Int) {
 			if (started.exists(i) || done.exists(i)) return;
 			started.set(i, true);
-			for (d in chunk.files[i].deps) visit(d);
+			for (d in gen.files[i].deps) visit(d);
 			done.set(i, true);
 			fin.set(i, n++);
 		}
 		for (i in order) visit(i);
 		var out = [];
-		for (item in chunk.items) if (fin.exists(item.file)) switch item.t {
+		for (item in gen.items) if (fin.exists(item.file)) switch item.t {
 			case TClassDecl(c = {clSuper: {cls: s}}) if (!hasClassFlag(c, CInterface)):
-				var other = chunk.byPath.get(Chunk.dot(s.clPath));
+				var other = gen.byPath.get(Generator.dot(s.clPath));
 				if (other == null || other.file == item.file || before.exists(other.file)) continue;
 				var a = fin.get(other.file);
 				if ((a == null || a > fin.get(item.file)) && !out.contains(item.file)) out.push(item.file);
@@ -143,16 +143,16 @@ class SplitImports {
 		return out;
 	}
 
-	inline function sp(s:String):String return chunk.tight ? "" : s;
+	inline function sp(s:String):String return gen.tight ? "" : s;
 
 	// the splits, in the order of the runtime's table; their keys in it: their names, their numbers (minified)
-	function splitList():Array<OutFile> return [for (f in chunk.files) if (chunk.isSplit(f)) f];
+	function splitList():Array<OutFile> return [for (f in gen.files) if (gen.isSplit(f)) f];
 
 	public function nameSplitKeys() {
 		var l = splitList();
 		for (i in 0...l.length) {
-			var s = chunk.splitKeys.get(l[i].chunk.name);
-			if (s != null) s.name = chunk.tight ? Std.string(i) : Printer.quote(l[i].chunk.name);
+			var s = gen.splitKeys.get(l[i].chunk.name);
+			if (s != null) s.name = gen.tight ? Std.string(i) : Printer.quote(l[i].chunk.name);
 		}
 	}
 
@@ -160,6 +160,6 @@ class SplitImports {
 	public function splitTable(file:OutFile->String):String {
 		var l = splitList();
 		inline function f(o:OutFile) return ex(EStr(StringTools.endsWith(file(o), ".js") ? file(o).substr(0, file(o).length - 3) : file(o)));
-		return chunk.printer(chunk.files[0]).expr(chunk.tight ? ex(EArray([for (o in l) f(o)])) : ex(EObject([for (o in l) ({key: Chunk.key(o.chunk.name), value: f(o)} : Prop)])), 1);
+		return gen.printer(gen.files[0]).expr(gen.tight ? ex(EArray([for (o in l) f(o)])) : ex(EObject([for (o in l) ({key: Generator.key(o.chunk.name), value: f(o)} : Prop)])), 1);
 	}
 }

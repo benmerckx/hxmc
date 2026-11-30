@@ -6,7 +6,7 @@ import core.Error;
 import hxmc.es.Splits;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 // what a lowering used of the program (Lower.Resolve's calls), in its order; `file`: the file its code is in
 enum Use {
@@ -38,25 +38,25 @@ enum Use {
 }
 
 // A lowering of a part of the program (a type's code, the main code, ...): it changes nothing it shares with others,
-// so they run in parallel. What it uses of the program it notes (Use); its references (Ref) the printers resolve. Chunk
+// so they run in parallel. What it uses of the program it notes (Use); its references (Ref) the printers resolve. Generator
 // replays the notes of all in the program's order (replay): the files' imports, the runtime's parts, the names in use
 // are those of one lowering after the other.
-@:access(hxmc.es.Chunk)
+@:access(hxmc.es.Generator)
 class Lowering implements Lower.Resolve {
-	final chunk:Chunk;
+	final gen:Generator;
 	// the file the code is in (modules: a split's, while its code is lowered where it is called)
 	var file:Int;
 	public final uses:Array<Use> = [];
 	final features = new Map<String, Bool>();
 	public final run:Null<Lowering->Void>;
 
-	public function new(chunk, file, run) {
-		this.chunk = chunk;
+	public function new(gen, file, run) {
+		this.gen = gen;
 		this.file = file;
 		this.run = run;
 	}
 
-	public function lower():Lower return new Lower(chunk.com, this);
+	public function lower():Lower return new Lower(gen.com, this);
 
 	// a Lower is done: its locals' names are taken
 	public function done(l:Lower) uses.push(ULocals(l.localNames(), file));
@@ -69,8 +69,8 @@ class Lowering implements Lower.Resolve {
 	}
 
 	public function typeByPath(pack:Array<String>, name:String, p:Pos):Ex {
-		var path = Chunk.dot({pack: pack, name: name});
-		if (!chunk.byPath.exists(path)) Error.abort("es: " + path + " is not in the program", p);
+		var path = Generator.dot({pack: pack, name: name});
+		if (!gen.byPath.exists(path)) Error.abort("es: " + path + " is not in the program", p);
 		uses.push(UPath(path, file));
 		return ex(ERef(RPath(path)));
 	}
@@ -87,44 +87,44 @@ class Lowering implements Lower.Resolve {
 
 	public function rt(name:String):Ex {
 		uses.push(URt(name, file));
-		return Chunk.rtEx(name);
+		return Generator.rtEx(name);
 	}
 
 	public function index():Ex {
-		if (!chunk.tsOut) return rt("index");
+		if (!gen.tsOut) return rt("index");
 		uses.push(UIndex(file));
 		return ex(ERef(RIndex));
 	}
 
 	public function ident(name:String):Ex {
-		var l = Chunk.LEGACY.get(name);
+		var l = Generator.LEGACY.get(name);
 		if (l != null) return ex(ERaw([RText(rawText(l))]));
 		uses.push(UIdent(name, file));
 		return ex(ERef(RIdent(name)));
 	}
 
 	public function rawText(code:String):String {
-		var out = Chunk.legacyText(code);
+		var out = Generator.legacyText(code);
 		uses.push(URaw(out, file));
 		return out;
 	}
 
 	public function feature(f:String):Bool {
 		var v = features.get(f);
-		if (v == null) features.set(f, v = chunk.feature(f));
+		if (v == null) features.set(f, v = gen.feature(f));
 		return v;
 	}
 
 	public function refer(path:String):Void uses.push(URefer(path));
 
-	public function stdExtern(c:TClass):Bool return chunk.stdExtern(c);
+	public function stdExtern(c:TClass):Bool return gen.stdExtern(c);
 
-	public function split(e:TExpr):Null<SplitPoint> return chunk.split(e);
+	public function split(e:TExpr):Null<SplitPoint> return gen.split(e);
 
 	public function splitKey(name:String):Ex return ex(ERef(RSplitKey(name)));
 
 	public function inSplit<R>(s:SplitPoint, f:Int->R):R {
-		var id = chunk.splitImports.fileOfSplit(s), caller = file;
+		var id = gen.splitImports.fileOfSplit(s), caller = file;
 		file = id;
 		var r = f(id);
 		file = caller;
@@ -132,26 +132,26 @@ class Lowering implements Lower.Resolve {
 		return r;
 	}
 
-	public function splitsInline():Bool return chunk.modules;
+	public function splitsInline():Bool return gen.modules;
 
 	// (FieldNames.isDyn's memo, the lowering's own)
 	final dyn = new Map<TAbstract, Int>();
 
-	public function enterScope(e:TExpr):Void uses.push(UScope(chunk.fieldNames == null ? null : FieldNames.FieldLog.of(e, dyn)));
+	public function enterScope(e:TExpr):Void uses.push(UScope(gen.fieldNames == null ? null : FieldNames.FieldLog.of(e, dyn)));
 
 	public function declare(s:Sym):Void uses.push(UDeclare(s));
 
-	public function ts():Bool return chunk.tsOut;
+	public function ts():Bool return gen.tsOut;
 
-	public function accessorCall(a:TClassField, args:Int, discarded:Bool) if (chunk.propsOn) uses.push(UAccessorCall(a, args, discarded));
+	public function accessorCall(a:TClassField, args:Int, discarded:Bool) if (gen.propsOn) uses.push(UAccessorCall(a, args, discarded));
 
-	public function accessorTaken(a:TClassField) if (chunk.propsOn) uses.push(UAccessorTaken(a));
+	public function accessorTaken(a:TClassField) if (gen.propsOn) uses.push(UAccessorTaken(a));
 
-	public function dynamicName(n:String) if (chunk.propsOn) uses.push(UDynamicName(n));
+	public function dynamicName(n:String) if (gen.propsOn) uses.push(UDynamicName(n));
 
-	public function stringConst(s:String) if (chunk.propsOn) uses.push(UString(s));
+	public function stringConst(s:String) if (gen.propsOn) uses.push(UString(s));
 
-	public function storage(p:TClassField, by:Null<TClass>) if (chunk.propsOn) uses.push(UStorage(p, by));
+	public function storage(p:TClassField, by:Null<TClass>) if (gen.propsOn) uses.push(UStorage(p, by));
 
-	public function reflected(t:T) if (chunk.propsOn) uses.push(UReflected(t));
+	public function reflected(t:T) if (gen.propsOn) uses.push(UReflected(t));
 }

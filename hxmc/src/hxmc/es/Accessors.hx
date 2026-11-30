@@ -4,32 +4,32 @@ import core.TType;
 import generators.Gctx;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 using StringTools;
 
 // the properties JavaScript has as accessors (Properties decides which): their members, the code that reads and writes
 // them, and what reflection sees of them
-@:access(hxmc.es.Chunk)
+@:access(hxmc.es.Generator)
 class Accessors {
-	final chunk:Chunk;
+	final gen:Generator;
 
-	public function new(chunk:Chunk) {
-		this.chunk = chunk;
+	public function new(gen:Generator) {
+		this.gen = gen;
 	}
 
 	// the families decided: what all the code told, and the statics with storage set after their classes (`#x` is the
 	// class body's), which cannot change
 	public function decideProperties() {
-		for (item in chunk.items) for (f in item.statics) if (chunk.props.mayBack(f) && !item.inBody.get(f)) chunk.props.exclude(f, "a static set after its class");
-		chunk.props.decide();
-		if (Gctx.rawDefined(chunk.com, "hxmc.js.properties_report")) Sys.println(chunk.props.report());
+		for (item in gen.items) for (f in item.statics) if (gen.props.mayBack(f) && !item.inBody.get(f)) gen.props.exclude(f, "a static set after its class");
+		gen.props.decide();
+		if (Gctx.rawDefined(gen.com, "hxmc.js.properties_report")) Sys.println(gen.props.report());
 	}
 
 	// an accessor's call as its family is: the property (`o.x`; `o.x = v`, its value used for nothing), else the call
 	// (and through `super`, where the family keeps its methods); TypeScript's `o["get_x"]()` (protected) `o["x"]`
 	public function accessorEx(a:TClassField, call:Ex, discarded:Bool):Ex {
-		var f = chunk.props == null ? null : chunk.props.familyOf(a);
+		var f = gen.props == null ? null : gen.props.familyOf(a);
 		if (f == null) return call;
 		var getter = f.isGetter(a);
 		return switch call.def {
@@ -46,7 +46,7 @@ class Accessors {
 
 	// a property's storage as its family is: the class's #private field (`o.#x`), else the field
 	public function backedEx(p:TClassField, field:Ex):Ex {
-		if (chunk.props == null || !chunk.props.backed(p)) return field;
+		if (gen.props == null || !gen.props.backed(p)) return field;
 		return switch field.def {
 			case EField(o, _, _) | EFriend(o, _): ex(EPrivate(o, p.cfName), field.pos);
 			case _: field;
@@ -54,18 +54,18 @@ class Accessors {
 	}
 
 	// whether a property's storage is a #private field
-	public inline function isBacked(f:TClassField):Bool return chunk.props != null && chunk.props.backed(f);
+	public inline function isBacked(f:TClassField):Bool return gen.props != null && gen.props.backed(f);
 
 	// a static's member (its value in the class's body): of a property with storage, the #private field
 	public function staticMember(c:TClass, f:TClassField, v:Null<Ex>):Member
-		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : Chunk.prot(f, Chunk.readonly(f, MField(Chunk.fieldKey(f.cfName, Chunk.sns(c)), v, true, f.cfType)));
+		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : Generator.prot(f, Generator.readonly(f, MField(Generator.fieldKey(f.cfName, Generator.sns(c)), v, true, f.cfType)));
 
 	// a class's members, its accessors of properties that change as JS accessors: the accessor itself, or (its family keeps
 	// them as methods) the method and, after the class's first accessor of the family, the JS accessors that call it, or
 	// the ancestor's through `super` where the class has only one of the pair (a JS accessor hides its ancestors' pair);
 	// the storage of its properties with storage, #private fields, first (`statics`: those with values in the body)
 	public function accessorMembers(item:Item, c:TClass, members:Array<Member>):Array<Member> {
-		if (chunk.props == null) return members;
+		if (gen.props == null) return members;
 		var out:Array<Member> = [];
 		for (st in [false, true]) for (f in (st ? c.clStatics : c.clFields))
 			if (isBacked(f) && !(st && item.statics.contains(f))) out.push(MField(KPrivate(f.cfName), null, st, f.cfType));
@@ -73,7 +73,7 @@ class Accessors {
 			var cf = item.memberFields[i];
 			// (TypeScript: the storage's declaration, above)
 			if (cf != null && isBacked(cf)) continue;
-			var fam = cf == null ? null : chunk.props.familyOf(cf);
+			var fam = cf == null ? null : gen.props.familyOf(cf);
 			if (fam == null) {
 				out.push(members[i]);
 				continue;
@@ -82,12 +82,12 @@ class Accessors {
 			switch members[i] {
 				case MMethod(_, fn, isStatic, MkMethod) if (!fam.keeps(getter)):
 					// (TypeScript: a setter returns nothing)
-					var f = getter || !chunk.tsOut ? fn : withBody(fn, voidReturns(fn.body));
-					out.push(Chunk.prot(fam.property, MMethod(Chunk.fieldKey(fam.property.cfName, isStatic ? Chunk.sns(c) : Chunk.ins(c)), f, isStatic, getter ? MkGet : MkSet)));
+					var f = getter || !gen.tsOut ? fn : withBody(fn, voidReturns(fn.body));
+					out.push(Generator.prot(fam.property, MMethod(Generator.fieldKey(fam.property.cfName, isStatic ? Generator.sns(c) : Generator.ins(c)), f, isStatic, getter ? MkGet : MkSet)));
 				case m:
 					out.push(m);
 			}
-			if (firstAccessor(item, cf, fam)) for (m in jsAccessors(c, fam)) out.push(Chunk.prot(fam.property, m));
+			if (firstAccessor(item, cf, fam)) for (m in jsAccessors(c, fam)) out.push(Generator.prot(fam.property, m));
 		}
 		return out;
 	}
@@ -138,7 +138,7 @@ class Accessors {
 	}
 
 	// (a property in `$hx.properties`: one JavaScript does not have as its own)
-	public function reflected(p:TClassField):Bool return chunk.props == null || chunk.props.unchanged(p);
+	public function reflected(p:TClassField):Bool return gen.props == null || gen.props.unchanged(p);
 
 	// (c's own accessor of the list, its code in the output)
 	static function ownAccessor(c:TClass, l:Array<TClassField>, isStatic:Bool):Null<TClassField> {
@@ -167,7 +167,7 @@ class Accessors {
 		}];
 		var out:Array<Member> = [];
 		if (!Lambda.exists(halves, h -> h.own != null && (!fam.keeps(h.getter) || !h.inherited))) return out;
-		var ns = isStatic ? Chunk.sns(c) : Chunk.ins(c), name = fam.property.cfName;
+		var ns = isStatic ? Generator.sns(c) : Generator.ins(c), name = fam.property.cfName;
 		for (h in halves) {
 			if (h.own != null && !fam.keeps(h.getter)) continue;
 			if (h.own == null && !h.inherited) continue;
@@ -179,7 +179,7 @@ class Accessors {
 				[st(SReturn(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [])) : Lower.field(on, name, ns)))]
 			else
 				[st(SExpr(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [ex(EId(v))])) : ex(EAssign("=", Lower.field(on, name, ns), ex(EId(v))))))];
-			out.push(MMethod(Chunk.fieldKey(name, ns), {params: h.getter ? [] : [v], rest: false, arrow: false, body: body, ret: h.getter ? fam.property.cfType : null}, isStatic, h.getter ? MkGet : MkSet));
+			out.push(MMethod(Generator.fieldKey(name, ns), {params: h.getter ? [] : [v], rest: false, arrow: false, body: body, ret: h.getter ? fam.property.cfType : null}, isStatic, h.getter ? MkGet : MkSet));
 		}
 		return out;
 	}

@@ -4,7 +4,7 @@ using StringTools;
 
 // The runtime: `$hx`, an object of the symbols reflection's data is under, and of the helpers the generated code
 // calls, written as source, with only what the program uses. A part names others it needs (`needs`); `{Boot}`
-// in a part's code is a type's binding (Chunk).
+// in a part's code is a type's binding (Generator).
 class Runtime {
 	public static final PARTS:Array<{name:String, needs:Array<String>, code:String}> = [
 		// symbols (Symbol.for: two programs on one page share them)

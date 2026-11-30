@@ -1,4 +1,4 @@
-// modules importing each other, with classes extending the other's (es-modules, Chunk.order, breakCycles): the
+// modules importing each other, with classes extending the other's (es-modules, ModuleOrder.order, breakCycles): the
 // super class's module runs first where an order of the imports does it; where none does (Left and Right), a
 // class moves to a file of its own; where a super class's module imports two of its subclasses' (Hub), they import
 // each other through a file of their own, which runs Hub's first

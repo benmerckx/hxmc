@@ -4,16 +4,16 @@ import core.Globals.Pos;
 import core.TType;
 
 // JavaScript (ES2022), nothing else: what the generator decides is in the tree, the printer only writes it
-// (docs/js.md). Bindings are symbols (Sym), named once the whole output is known (Chunk). What a lowering
+// (docs/js.md). Bindings are symbols (Sym), named once the whole output is known (Generator). What a lowering
 // cannot know from its own code (which binding a type has in the output, which renaming a field's name takes) it leaves
-// to the program as a whole: a reference (Ref), a namespace (Ns), which Chunk resolves as it prints.
+// to the program as a whole: a reference (Ref), a namespace (Ns), which Generator resolves as it prints.
 
 // a binding: a local, a type, a module-level field, the runtime's, a global
 class Sym {
 	public final kind:SymKind;
 	// the name it would like (a local's, a type's own)
 	public final hint:String;
-	// the name it has in the output (Chunk), the hint until then
+	// the name it has in the output (Generator), the hint until then
 	public var name:String;
 	// (a local's) its Haxe type, which TypeScript's output declares it with
 	public var type:Null<T> = null;
@@ -48,7 +48,7 @@ enum SymKind {
 	}
 }
 
-// what a reference names, as the program as a whole has it (Chunk.refEx): a binding, a global path, the runtime's
+// what a reference names, as the program as a whole has it (Generator.refEx): a binding, a global path, the runtime's
 enum Ref {
 	// a type as a value: its binding, an npm module's (@:jsRequire), an extern's native path, the runtime's (`$hx.Int`)
 	RType(t:ModuleType);
@@ -126,15 +126,15 @@ enum ExDef {
 	ETypeArgs(f:Ex, args:Array<T>);
 	EImport(path:Ex);
 	// (modules) a split's call: the modules its code needs imported (`import()`, as a bundler finds them), then the code, of
-	// the split's file (Chunk: what it imports, its bindings), as the printer has it
+	// the split's file (Generator: what it imports, its bindings), as the printer has it
 	ESplit(file:Int, fn:Fn);
 	// untyped code: text with expressions between its parts
 	ERaw(parts:Array<RawPart>);
 	// a call of a method of an accessor's name (Properties): as the call, or as the property (`o.x`, `o.x = v` where nothing
-	// uses its value), as its family is (Chunk.accessorEx)
+	// uses its value), as its family is (Accessors.accessorEx)
 	EAccessor(a:TClassField, call:Ex, discarded:Bool);
 	// a property's storage (@:isVar): the field (`o.x`), or the class's #private field (`o.#x`) where its family is JavaScript's
-	// (Chunk.backedEx)
+	// (Accessors.backedEx)
 	EBacked(p:TClassField, field:Ex);
 }
 

@@ -94,17 +94,17 @@ class Printer {
 	var indent = 0;
 	// (TypeScript) the types of the declarations, `as any`, `// @ts-ignore` before untyped code
 	public var types:Null<Ts.Types> = null;
-	// (modules) a split's call: its imports, the pattern of what its code takes of them (Chunk.splitImport)
+	// (modules) a split's call: its imports, the pattern of what its code takes of them (SplitImports.splitImport)
 	public var splitImport:Null<Int->{load:String, pattern:String}> = null;
 	// (minified) a Haxe field's name as printed (FieldNames)
 	public var fieldName:Null<String->Ns->String> = null;
-	// a reference as the output has it (Chunk.refEx)
+	// a reference as the output has it (Generator.refEx)
 	public var ref:Null<(Ref, Null<core.Globals.Pos>)->Ex> = null;
-	// (modules) a binding's name in the file printed, where it imports it by another (Chunk.nameIn)
+	// (modules) a binding's name in the file printed, where it imports it by another (Generator.nameIn)
 	public var bind:Null<Sym->String> = null;
-	// an accessor's call as its property's family has it (Chunk.accessorEx)
+	// an accessor's call as its property's family has it (Accessors.accessorEx)
 	public var accessor:Null<(TClassField, Ex, Bool)->Ex> = null;
-	// a property's storage as its family has it (Chunk.backedEx)
+	// a property's storage as its family has it (Accessors.backedEx)
 	public var backed:Null<(TClassField, Ex)->Ex> = null;
 	// (-D js-source-map) the map the printed text is marked for (SourceMap)
 	public var smap:Null<SourceMap> = null;
@@ -483,7 +483,7 @@ class Printer {
 		}
 	}
 
-	// a reference as what it is (Chunk.refEx)
+	// a reference as what it is (Generator.refEx)
 	function deref(e:Ex):Ex return switch e.def {
 		case ERef(r): ref(r, e.pos);
 		case EAccessor(a, c, d): deref(accessor == null ? c : accessor(a, c, d));

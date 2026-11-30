@@ -6,17 +6,17 @@ import haxe.io.Path;
 import core.TFunctions.*;
 import generators.Genjs;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 using StringTools;
 
 // (TypeScript) the declarations beside the code: the externs' (`_externs.d.ts`), the bundle's (-D dts), the abstracts' types
-@:access(hxmc.es.Chunk)
+@:access(hxmc.es.Generator)
 class TsDeclarations {
-	final chunk:Chunk;
+	final gen:Generator;
 
-	public function new(chunk:Chunk) {
-		this.chunk = chunk;
+	public function new(gen:Generator) {
+		this.gen = gen;
 	}
 
 	// _externs.d.ts: the externs the program names by a global path (`React`, `a.b.C`), declared from the externs
@@ -25,9 +25,9 @@ class TsDeclarations {
 	// the program's types they name by their modules (`import("./pack/A.ts").A`)
 	public function externDeclarations(dir:String) {
 		var globals = new Map<TClass, String>();
-		for (t in chunk.com.types) switch t {
-			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !chunk.isRequire(c) && !chunk.byPath.exists(Chunk.dot(c.clPath))):
-				if (chunk.stdExtern(c)) continue;
+		for (t in gen.com.types) switch t {
+			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(Generator.dot(c.clPath))):
+				if (gen.stdExtern(c)) continue;
 				var p = Genjs.getGeneratedClassPath(c);
 				var parts = p.pack.concat([p.name]);
 				if (parts.length > 0 && !["window", "globalThis", "self", "global"].contains(parts[0])
@@ -47,9 +47,9 @@ class TsDeclarations {
 				case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_): return null;
 				case _:
 			}
-			var item = chunk.byPath.get(Chunk.dot(tPath(t)));
-			if (item == null || chunk.files[item.file].path == null) return null;
-			return "import(" + Printer.quote("./" + chunk.files[item.file].path) + ")." + item.sym.name;
+			var item = gen.byPath.get(Generator.dot(tPath(t)));
+			if (item == null || gen.files[item.file].path == null) return null;
+			return "import(" + Printer.quote("./" + gen.files[item.file].path) + ")." + item.sym.name;
 		}
 		var b = new StringBuf();
 		var keys = [for (c => p in globals) {c: c, p: p}];
@@ -76,7 +76,7 @@ class TsDeclarations {
 			b.add(parts.length == 0 ? "declare var " + n + ": any;\n" : "declare namespace " + parts.join(".") + " {\n\tvar " + n + ": any;\n}\n");
 		}
 		var props = new Map<String, Bool>();
-		for (t in chunk.com.types) switch t {
+		for (t in gen.com.types) switch t {
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				var p = Genjs.getGeneratedClassPath(c);
 				var bracket = ~/^window\[["']([A-Za-z_$][A-Za-z0-9_$]*)["']\]/;
@@ -89,8 +89,8 @@ class TsDeclarations {
 		names.sort(Reflect.compare);
 		if (names.length > 0) b.add("interface Window {\n" + [for (n in names) "\t" + n + ": any;\n"].join("") + "}\n");
 		// (what the included files and externs' `__init__`s declare at their top level: made global)
-		var raw = chunk.includeGlobals();
-		for (c in chunk.externInits) for (n in chunk.rawGlobals(chunk.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
+		var raw = gen.includeGlobals();
+		for (c in gen.externInits) for (n in gen.rawGlobals(gen.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
 		raw.sort(Reflect.compare);
 		for (n in raw) b.add("declare var " + n + ": any;\n");
 		sys.io.File.saveContent(Path.join([dir, "_externs.d.ts"]), b.toString());
@@ -102,8 +102,8 @@ class TsDeclarations {
 	public function writeDts() {
 		var exposedAt = new haxe.ds.ObjectMap<TClass, String>();
 		var entries:Array<{path:String, c:TClass, f:Null<TClassField>}> = [];
-		for (item in chunk.items) switch item.t {
-			case TClassDecl(c) if (Chunk.fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
+		for (item in gen.items) switch item.t {
+			case TClassDecl(c) if (Generator.fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
 				Genjs.processExpose(c.clMeta, () -> item.path, s -> {
 					if (!exposedAt.exists(c)) exposedAt.set(c, s);
 					entries.push({path: s, c: c, f: null});
@@ -120,11 +120,11 @@ class TsDeclarations {
 					wanted.set(a, true);
 					abstracts.push(a);
 				}
-				"HxTypes." + Chunk.dot(a.aPath);
+				"HxTypes." + Generator.dot(a.aPath);
 			case _: null;
 		}
 		var b = new StringBuf();
-		b.add(chunk.header());
+		b.add(gen.header());
 		for (e in entries) {
 			var parts = e.path.split("."), n = parts.pop();
 			if (!Lambda.foreach(parts.concat([n]), s -> validIdent(s) && !RESERVED.exists(s))) {
@@ -133,7 +133,7 @@ class TsDeclarations {
 			}
 			var inNs = parts.length > 0, indent = inNs ? "\t" : "", head = inNs ? "" : "declare ";
 			if (inNs) b.add("declare namespace " + parts.join(".") + " {\n");
-			if (e.f == null) Dts.classDecl(b, e.c, ref, head, n, indent, null, chunk.props, true);
+			if (e.f == null) Dts.classDecl(b, e.c, ref, head, n, indent, null, gen.props, true);
 			else switch [e.f.cfKind, follow(e.f.cfType)] {
 				case [Method(_), TFun(s)]:
 					var scope = [for (p in e.f.cfParams) p.ttpName];
@@ -155,7 +155,7 @@ class TsDeclarations {
 		}
 		if (branded) b.add("declare namespace HxTypes {\n\tconst brand: unique symbol;\n}\n");
 		b.add(types.toString());
-		sys.io.File.saveContent(Path.withoutExtension(chunk.com.file) + ".d.ts", b.toString());
+		sys.io.File.saveContent(Path.withoutExtension(gen.com.file) + ".d.ts", b.toString());
 	}
 
 	// (TypeScript) a file's abstracts' types: `declare const $brand: unique symbol;` and `export type A<T> = ...;` each
@@ -163,9 +163,9 @@ class TsDeclarations {
 	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
 	public function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = new Ts(t -> chunk.typeRef(file, file.names, t), () -> chunk.enumValueRef(file.names), chunk.props);
+		var ts = new Ts(t -> gen.typeRef(file, file.names, t), () -> gen.enumValueRef(file.names), gen.props);
 		var branded = false;
-		for (a => x in chunk.abstractTypes) if (x.file == file.id) {
+		for (a => x in gen.abstractTypes) if (x.file == file.id) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
 				ts.scope = scope;
 				ts.type(t);
@@ -173,7 +173,7 @@ class TsDeclarations {
 			if (d.branded) branded = true;
 			if (d.values != null) out.push(st(SRaw("declare " + d.values)));
 			// (an implementation that stays a class: of its namespace, `A.Self`, which TypeScript merges with it)
-			out.push(st(SRaw(chunk.abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
+			out.push(st(SRaw(gen.abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
 		}
 		if (branded) out.unshift(st(SRaw("declare const $brand: unique symbol;")));
 		return out;
@@ -194,7 +194,7 @@ class TsDeclarations {
 			case null | ELiterals:
 				var lits = Casts.enumValues(a);
 				var self = lits != null ? (lits.length > 1 ? "(" + lits.join(" | ") + ")" : lits[0]) : (v.indexOf("|") >= 0 || v.indexOf("=>") >= 0 ? "(" + v + ")" : v);
-				var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(Chunk.dot(a.aPath)) + ": " + v + " } }";
+				var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(Generator.dot(a.aPath)) + ": " + v + " } }";
 				parts = [if (to && from) v else if (to) self + " & " + tag else tag];
 				if (from && !to) parts.push(v);
 			case EEnum:

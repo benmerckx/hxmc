@@ -176,7 +176,7 @@ class FieldNames implements FieldSink {
 					// (a namespace's: `name_<ns>`)
 					s = k + "_" + (ns < 0 ? "" : Std.string(ns));
 					while (kept.exists(s) || uses.exists(s)) s += "_";
-				} else do s = Chunk.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
+				} else do s = Generator.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
 				into.set(k, s);
 			}
 		}
@@ -252,7 +252,7 @@ class FieldNames implements FieldSink {
 		for (k in w.keys()) keep(k, reason);
 	}
 
-	// rtti's `__meta__` (Chunk: Texpr.buildMetadata): its names, those of the fields it describes, read by name
+	// rtti's `__meta__` (Generator: Texpr.buildMetadata): its names, those of the fields it describes, read by name
 	function meta(t:ModuleType) {
 		function keys(e:TExpr) {
 			switch e.eexpr {
@@ -331,7 +331,7 @@ class FieldNames implements FieldSink {
 	final enumNsOf = new Map<TEnum, Int>();
 	final nsEnum:Array<Bool> = [];
 	// whether the program reads an enum's constructors' names (`js.Hx.constructs`: Std.string, Type.enumConstructor),
-	// which Chunk gives `declareEnum` apart then
+	// which Generator gives `declareEnum` apart then
 	public var constructsRead(default, null) = false;
 
 	function newNs(st:Bool, en:Bool):Int {
@@ -1142,7 +1142,7 @@ private enum Note {
 	OnString(s:String);
 }
 
-// What a field's code tells of the fields' names, read apart (a lowering's, in parallel: Chunk.Lowering), for FieldNames to
+// What a field's code tells of the fields' names, read apart (a lowering's, in parallel: Lowering), for FieldNames to
 // take in the program's order (replay)
 class FieldLog implements FieldSink {
 	final notes:Array<Note> = [];

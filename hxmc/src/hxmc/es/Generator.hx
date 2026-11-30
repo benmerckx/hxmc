@@ -70,10 +70,10 @@ class TypeNames {
 	}
 }
 
-// an output file: main, or a split's (its Splits.SplitChunk)
+// an output file: main, or a split's (its Splits.Chunk)
 class OutFile {
 	public final id:Int;
-	public final chunk:Splits.SplitChunk;
+	public final chunk:Splits.Chunk;
 	public final items:Array<Item> = [];
 	// the bindings of other files it uses (by the files they are in)
 	public final needs = new Map<Sym, Int>();
@@ -85,9 +85,9 @@ class OutFile {
 	// (modules: its path in the output, the files it imports in their order)
 	public var path:Null<String>;
 	public var deps:Array<Int> = [];
-	// the source map of its text (Chunk.newMaps)
+	// the source map of its text (Generator.newMaps)
 	public var smap:Null<SourceMap> = null;
-	// (modules) the names it has for the bindings it imports where its own are theirs; the names it has (Chunk.aliases)
+	// (modules) the names it has for the bindings it imports where its own are theirs; the names it has (Generator.aliases)
 	public final alias = new Map<Sym, String>();
 	public var taken:Null<Map<String, Bool>> = null;
 
@@ -109,7 +109,7 @@ class OutFile {
 // types it reaches are declared and initialized before); the others, and the `__init__`s that cannot run in a
 // `static {}` block, run after every type of the file is declared, in Haxe's order (docs/js.md,
 // Classes).
-class Chunk {
+class Generator {
 	final com:Gctx;
 	final splits:Splits;
 	final files:Array<OutFile> = [];
@@ -185,8 +185,8 @@ class Chunk {
 	public static function generate(com:Gctx) {
 		SuperFirst.run(com);
 		filters.ES6Ctors.rewriteCtors(com);
-		// (-D hxmc.js.hot: a patch of the program running too, HotChunk)
-		var c = Gctx.rawDefined(com, "hxmc.js.hot") ? new HotChunk(com) : new Chunk(com);
+		// (-D hxmc.js.hot: a patch of the program running too, HotGenerator)
+		var c = Gctx.rawDefined(com, "hxmc.js.hot") ? new HotGenerator(com) : new Generator(com);
 		if (com.debug || Gctx.defined(com, core.Define.JsSourceMap) || Gctx.defined(com, core.Define.SourceMap)) c.maps = true;
 		inline function phase(name:String, f:Void->Void) {
 			var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", name]);
@@ -1730,7 +1730,7 @@ class Chunk {
 		return out.toString();
 	}
 
-	// a file's types and the code that runs after them (assembled: Chunk.print prints them)
+	// a file's types and the code that runs after them (assembled: printAll prints them)
 	function body(file:OutFile):Array<St> {
 		var body:Array<St> = [];
 		var after:Array<St> = [];

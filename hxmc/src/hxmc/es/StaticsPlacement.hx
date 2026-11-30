@@ -5,18 +5,18 @@ import core.TFunctions.*;
 import core.Texpr;
 import generators.Gctx;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 // where the statics and `__init__`s go: in their class's body where what they reach is initialized before them, else
 // after the file's classes, else lazy (a cycle of what they reach)
-@:access(hxmc.es.Chunk)
+@:access(hxmc.es.Generator)
 class StaticsPlacement {
-	final chunk:Chunk;
+	final gen:Generator;
 	// types whose code a deferred `__init__` reaches: not initialized before it runs
 	final tainted = new Map<Int, Bool>();
 
-	public function new(chunk:Chunk) {
-		this.chunk = chunk;
+	public function new(gen:Generator) {
+		this.gen = gen;
 	}
 
 	// the types (indexes of items) e reaches as it runs: those it names, and through the code of the statics,
@@ -28,8 +28,8 @@ class StaticsPlacement {
 		// as the binding that is the class once its body has run)
 		var owners:Array<String> = [];
 		function need(t:ModuleType) {
-			var path = Chunk.dot(tPath(t));
-			var i = chunk.byPath.get(path);
+			var path = Generator.dot(tPath(t));
+			var i = gen.byPath.get(path);
 			if (i != null) out.set(i.index, (owners.length > 0 && owners[owners.length - 1] != path) || out.get(i.index) == true);
 		}
 		var walk:(TExpr, Bool) -> Void = null;
@@ -43,7 +43,7 @@ class StaticsPlacement {
 		function field(cf:TClassField, c:TClass, instance = false) {
 			if (seen.exists(cf)) return;
 			seen.set(cf, true);
-			owners.push(Chunk.dot(c.clPath));
+			owners.push(Generator.dot(c.clPath));
 			switch cf.cfExpr {
 				case null:
 				case {eexpr: TFunction(f)}: body(f.tfExpr);
@@ -81,16 +81,16 @@ class StaticsPlacement {
 				visited.set(k, true);
 				var f = Lambda.find(k.clFields, x -> x.cfName == name);
 				if (f != null) field(f, k);
-				var l = chunk.kids.get(k);
+				var l = gen.kids.get(k);
 				if (l != null) for (x in l) stack.push(x);
 			}
 		}
 		walk = (e, runs) -> {
 			// (a split's call: its code runs once its file is loaded, later)
-			if (chunk.splitCalls.exists(e)) return;
+			if (gen.splitCalls.exists(e)) return;
 			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
 			// object's class)
-			if (chunk.tsOut && inFn > 0) switch e.eexpr {
+			if (gen.tsOut && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
 					var a = Casts.enumOfValue(e.etype);
 					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
@@ -141,11 +141,11 @@ class StaticsPlacement {
 				if (r.get(i)) return false;
 				continue;
 			}
-			var other = chunk.items[i];
+			var other = gen.items[i];
 			// (modules: another file's, which runs before; bundled: a file loaded before)
 			if (other.file != item.file) {
-				if (!chunk.modules) continue;
-				var a = chunk.finished.get(other.file), b = chunk.finished.get(item.file);
+				if (!gen.modules) continue;
+				var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
 				if (a == null || b == null || a >= b) return false;
 				continue;
 			}
@@ -160,8 +160,8 @@ class StaticsPlacement {
 	function waitsFor(item:Item, e:TExpr):String {
 		var out = [];
 		for (i in reached.get(e).keys()) if (i != item.index) {
-			var other = chunk.items[i];
-			var a = chunk.finished.get(other.file), b = chunk.finished.get(item.file);
+			var other = gen.items[i];
+			var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
 			if (other.file != item.file ? (a == null || b == null || a >= b) : (i > item.index || !other.initInBody || Lambda.exists(other.statics, f -> !other.inBody.get(f))))
 				out.push(other.path + (other.file != item.file ? (a == null ? " (not run)" : " (runs after)") : (i > item.index ? " (declared after)" : " (not ready)")));
 		}
@@ -174,9 +174,9 @@ class StaticsPlacement {
 	function readyAtEnd(item:Item, e:TExpr):Bool {
 		for (i in reached.get(e).keys()) {
 			if (i == item.index) continue;
-			var other = chunk.items[i];
+			var other = gen.items[i];
 			if (other.file != item.file) {
-				var a = chunk.finished.get(other.file), b = chunk.finished.get(item.file);
+				var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
 				if (a == null || b == null || a >= b) return false;
 				continue;
 			}
@@ -192,13 +192,13 @@ class StaticsPlacement {
 	public function reachAll() {
 		if (reached.iterator().hasNext()) return;
 		var l:Array<TExpr> = [];
-		for (item in chunk.items) {
+		for (item in gen.items) {
 			var c = item.cls;
 			if (c != null && c.clInit != null && c.clInit.cfExpr != null) l.push(c.clInit.cfExpr);
 			for (f in item.statics) if (f.cfExpr != null && !f.cfExpr.eexpr.match(TFunction(_))) l.push(f.cfExpr);
 		}
 		var r:Array<Map<Int, Bool>> = [for (_ in l) null];
-		chunk.parallel([for (i in 0...l.length) i], i -> r[i] = reaches(l[i]));
+		gen.parallel([for (i in 0...l.length) i], i -> r[i] = reaches(l[i]));
 		for (i in 0...l.length) reached.set(l[i], r[i]);
 	}
 
@@ -207,22 +207,22 @@ class StaticsPlacement {
 		var changed = true;
 		while (changed) {
 			changed = false;
-			for (item in chunk.items) {
+			for (item in gen.items) {
 				var c = item.cls;
 				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
 				// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
-				item.initInBody = init == null || (!Chunk.hasRaw(init) && ready(item, init));
+				item.initInBody = init == null || (!Generator.hasRaw(init) && ready(item, init));
 				// (modules: one that cannot run as its module does runs in the entry, before the main code)
-				if (chunk.modules && init != null && !item.initInBody) item.initLate = !ready(item, init);
+				if (gen.modules && init != null && !item.initInBody) item.initLate = !ready(item, init);
 				// (bundled: the statics after one that waits, wait too, in their order; modules: each is lazy or not)
-				var deferred = !item.initInBody && !chunk.modules;
+				var deferred = !item.initInBody && !gen.modules;
 				for (f in item.statics) {
 					// (a function: runs nothing, in the class, as Genjs has it; one without a value: declared, before `__init__`)
 					if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) {
 						item.inBody.set(f, true);
 						continue;
 					}
-					if (chunk.modules) {
+					if (gen.modules) {
 						item.inBody.set(f, ready(item, f.cfExpr));
 						continue;
 					}
@@ -230,7 +230,7 @@ class StaticsPlacement {
 					item.inBody.set(f, !deferred);
 				}
 			}
-			if (!chunk.modules) 			for (item in chunk.items) {
+			if (!gen.modules) 			for (item in gen.items) {
 				var c = item.cls;
 				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
 				if (init != null && !item.initInBody) for (i in reached.get(init).keys()) if (!tainted.exists(i)) {
@@ -241,25 +241,25 @@ class StaticsPlacement {
 		}
 		// (modules: a static that waits only for its file's classes (a class after its own) assigned after them, in order;
 		// lazy otherwise)
-		if (chunk.modules) for (item in chunk.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
+		if (gen.modules) for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
 			item.atEnd.set(f, true);
 		// (modules: the `__init__`s that run in the entry, lowered as its code)
-		if (chunk.modules) for (item in chunk.items) if (item.initLate) {
-			chunk.current = 0;
+		if (gen.modules) for (item in gen.items) if (item.initLate) {
+			gen.current = 0;
 			var init = item.cls.clInit.cfExpr;
-			chunk.lateInits.push(st(SComment(item.path + ".__init__")));
-			for (s in Chunk.initStatements(chunk.lowerNow(lower -> {
+			gen.lateInits.push(st(SComment(item.path + ".__init__")));
+			for (s in Generator.initStatements(gen.lowerNow(lower -> {
 				lower.prepare(init);
 				lower.statements(init);
 			}, true)))
-				chunk.lateInits.push(s);
+				gen.lateInits.push(s);
 		}
-		chunk.current = 0;
-		if (Gctx.rawDefined(chunk.com, "hxmc.js.order_report")) {
-			for (item in chunk.items) {
+		gen.current = 0;
+		if (Gctx.rawDefined(gen.com, "hxmc.js.order_report")) {
+			for (item in gen.items) {
 				if (!item.initInBody) Sys.println("es: " + item.path + ".__init__ after the types");
 				for (f in item.statics) if (!item.inBody.get(f))
-					Sys.println("es: " + item.path + "." + f.cfName + (!chunk.modules ? " after the types" : (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")"));
+					Sys.println("es: " + item.path + "." + f.cfName + (!gen.modules ? " after the types" : (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")"));
 			}
 		}
 	}

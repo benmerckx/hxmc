@@ -8,14 +8,14 @@ import core.Error;
 import generators.Gctx;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
-import hxmc.es.Chunk;
+import hxmc.es.Generator;
 
 using StringTools;
 
 // -D hxmc.js.hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
 // the declarations as the files assembled them (itemDecl), compared part by part (hotPatch); the classes' constructors
 // ask js.Hot first (classStatement), modules' functions get a setter (moduleFieldsDecl)
-class HotChunk extends Chunk {
+class HotGenerator extends Generator {
 	final hot:Hot;
 	// the files' declarations as they were assembled: what each wrote, its class, object or enum
 	final hotItems:Array<{
@@ -114,7 +114,7 @@ class HotChunk extends Chunk {
 		for (a => x in abstractTypes) owner.set(x.sym, x.file);
 		for (r in requires) owner.set(r.sym, -1);
 		for (f in files) if (f.path != null) hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
-		// (in the files while its code is built, which notes what it uses: Chunk.use)
+		// (in the files while its code is built, which notes what it uses: Generator.use)
 		var patch = new OutFile(files.length, null);
 		files.push(patch);
 		var changes:Array<Ex> = [];
@@ -146,7 +146,7 @@ class HotChunk extends Chunk {
 				else if (h.object != null) hotObject(h.object, p, print, take, path, self)
 				else if (h.enumArgs != null) hotEnum(h.enumArgs, p, print, take, path, self)
 				else switch h.item.t {
-					case TClassDecl(c) if (Chunk.fieldsModule(c) != null): hotFunctions(h.item, c, p, print, take, path);
+					case TClassDecl(c) if (Generator.fieldsModule(c) != null): hotFunctions(h.item, c, p, print, take, path);
 					case _:
 						// (anything else: as it is printed)
 						var code = print(() -> {
@@ -204,7 +204,7 @@ class HotChunk extends Chunk {
 	// assembled
 	function hotStatic(name:String):Ex {
 		var c = byPath.get("js.Hot").cls;
-		return Lower.field(type(TClassDecl(c), c.clPos), name, Chunk.sns(c));
+		return Lower.field(type(TClassDecl(c), c.clPos), name, Generator.sns(c));
 	}
 
 	// (hot) a member's key as a part's name has it
@@ -236,7 +236,7 @@ class HotChunk extends Chunk {
 		var ctorText = new StringBuf();
 		inline function one(m:Member) return print(() -> p.classDecl({name: d.name, superClass: null, members: [m]}));
 		// (a private member's TypeScript `protected`, `readonly`: not JavaScript's, the member as it is)
-		for (m in d.members.map(Chunk.bare)) switch m {
+		for (m in d.members.map(Generator.bare)) switch m {
 			case MMethod(_, _, _, MkConstructor):
 				var x = one(m);
 				ctor.push({m: m, names: x.names});
@@ -328,7 +328,7 @@ class HotChunk extends Chunk {
 					var x = print(() -> p.expr(v, 0));
 					if (!Lambda.exists([for (s in x.names.keys()) s], s -> s.kind.match(SLocal))) {
 						take(x);
-						fields.push({key: Chunk.fieldKey(f.cfName, Chunk.ins(c)), value: ex(EFn({params: [], rest: false, arrow: false, body: [st(SReturn(v))]}))});
+						fields.push({key: Generator.fieldKey(f.cfName, Generator.ins(c)), value: ex(EFn({params: [], rest: false, arrow: false, body: [st(SReturn(v))]}))});
 					}
 					break;
 				case _:
