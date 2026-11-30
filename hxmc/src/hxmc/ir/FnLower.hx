@@ -1403,7 +1403,16 @@ class FnLower {
 					return;
 				}
 				var t = ty(v.vType);
-				if (isBoxed(v)) {
+				if (isBoxed(v) && init != null && Boxing.mentions(init, v)) {
+					// a closure in its own initializer captures it (Haxe's analyzer
+					// makes `var f = function() f()` of `var f; f = function() f()`):
+					// the box first, the closure's value stored in it after
+					var b = declare(v, init);
+					out.push(SSet(b, newBox(t, nullOf(t))));
+					var x:Ex = ELocal(asLocal(coerce(value(init), tyOf(init), t), t));
+					if (t == TId) objcRetain(x);
+					out.push(SBoxSet(t, ELocal(b), x));
+				} else if (isBoxed(v)) {
 					var x = init != null ? coerce(value(init), tyOf(init), t) : nullOf(t);
 					var b = declare(v, init);
 					out.push(SSet(b, newBox(t, x)));
@@ -6362,7 +6371,12 @@ class Boxing {
 			switch e.eexpr {
 				case TVar(v, init):
 					declDepth.set(v.vId, depth);
-					if (init != null) walk(init);
+					if (init != null) {
+						walk(init);
+						// (captured by a closure in its own initializer: the closure
+						// is made before the local holds it, so it is assigned after)
+						if (captured.exists(v.vId)) assigned.set(v.vId, true);
+					}
 				case TLocal(v):
 					if (depth > 0) {
 						var d = declDepth.get(v.vId);
@@ -6404,6 +6418,20 @@ class Boxing {
 		for (id in captured.keys())
 			if (assigned.exists(id)) r.set(id, true);
 		return r;
+	}
+
+	// whether e reads or writes the local v
+	public static function mentions(e:TExpr, v:TVar):Bool {
+		var found = false;
+		function walk(e:TExpr) {
+			if (found) return;
+			switch e.eexpr {
+				case TLocal(w) if (w.vId == v.vId): found = true;
+				case _: core.Texpr.iter(walk, e);
+			}
+		}
+		walk(e);
+		return found;
 	}
 
 	// free variables of a closure literal; null stands for `this`
