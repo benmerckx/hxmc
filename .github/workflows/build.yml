@@ -1507,7 +1507,7 @@ jobs:
   # npm: the eight packages at one version (npm-pack's), installed and
   # tested by the npm job: the six platform packages, then @hxmc/cli, then
   # @hxmc/source: on v* tags (dist-tag latest) and pushes to main (a
-  # nightly, dist-tag next); never from other branches.
+  # nightly, dist-tags latest and next); never from other branches.
   # After every check (the full npm set on all six machines: a full run).
   publish-npm:
     needs: [changes, build, checks, corpus-verify, corpus, crosshost, npm-pack, site, conformance, fuzz-exec, upstream-suites, test, wasm, playground, npm]
@@ -1524,6 +1524,10 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      # (npm dist-tag through OIDC needs npm 11.21.0 or later, and "Allow
+      # npm dist-tag" on each package's trusted publisher: a nightly moves
+      # latest to itself)
+      - run: npm install -g npm@11.21.0
       - uses: actions/download-artifact@v8
         with: {name: npm, path: dl}
       - name: Publish
@@ -1565,6 +1569,11 @@ jobs:
           for p in $pkgs source; do
             publish "@hxmc/$p" "./dl/hxmc-$p-$v.tgz"
           done
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            for p in $pkgs source; do
+              npm dist-tag add "@hxmc/$p@$v" latest
+            done
+          fi
 
   # nightly on main, a release on v* tags
   release:
