@@ -1,16 +1,7 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
-import core.Globals.*;
-import core.Ast;
 import core.TType;
 import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
-import generators.Genjs;
 import hxmc.es.Splits;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;

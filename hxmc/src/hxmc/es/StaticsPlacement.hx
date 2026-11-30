@@ -1,22 +1,11 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
-import core.Globals.*;
-import core.Ast;
 import core.TType;
 import core.TFunctions.*;
-import core.Meta;
-import core.Error;
 import core.Texpr;
 import generators.Gctx;
-import generators.Genjs;
-import hxmc.es.Splits;
-import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
 import hxmc.es.Chunk;
-
-using StringTools;
 
 // where the statics and `__init__`s go: in their class's body where what they reach is initialized before them, else
 // after the file's classes, else lazy (a cycle of what they reach)
@@ -29,7 +18,6 @@ class StaticsPlacement {
 	public function new(chunk:Chunk) {
 		this.chunk = chunk;
 	}
-
 
 	// the types (indexes of items) e reaches as it runs: those it names, and through the code of the statics,
 	// constructors and methods it calls (all the implementations of an instance's method); a function literal

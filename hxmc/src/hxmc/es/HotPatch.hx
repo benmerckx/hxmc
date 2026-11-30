@@ -1,17 +1,8 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
-import core.Globals.*;
-import core.Ast;
 import core.TType;
+import core.Globals.*;
 import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
-import generators.Genjs;
-import hxmc.es.Splits;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
 import hxmc.es.Chunk;
@@ -113,9 +104,25 @@ class HotPatch {
 		chunk.hotFile = patch;
 	}
 
+	// (modules) a module's functions, which other modules cannot assign (an ES module's binding): the setter a patch sets
+	// them by, `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`; null where it has none
+	public function moduleSetter(item:Item, c:TClass):Null<St> {
+		var n = new Sym(SLocal, "name"), v = new Sym(SLocal, "value");
+		var cases:Array<Case> = [
+			for (f in c.clStatics)
+				if (item.fns.exists(f))
+					{tests: [ex(EStr(f.cfName))], body: [st(SExpr(ex(EAssign("=", ex(EId(item.fns.get(f).name)), ex(EId(v)))))), st(SBreak(null))]}
+		];
+		if (cases.length == 0) return null;
+		return st(SExpr(ex(ECall(hotStatic("module"), [
+			ex(EStr(item.path)),
+			ex(EFn({params: [n, v], rest: false, arrow: true, body: [st(SSwitch(ex(EId(n)), cases))]}))
+		]))));
+	}
+
 	// (hot) js.Hot, which the program has with -D hxmc.js.hot (JsGen), and its function `name`, used by the file being
 	// assembled
-	public function hotStatic(name:String):Ex {
+	function hotStatic(name:String):Ex {
 		var c = chunk.byPath.get("js.Hot").cls;
 		return Lower.field(chunk.type(TClassDecl(c), c.clPos), name, Chunk.sns(c));
 	}

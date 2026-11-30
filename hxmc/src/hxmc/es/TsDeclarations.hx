@@ -1,18 +1,10 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
-import core.Globals.*;
-import core.Ast;
 import core.TType;
-import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
-import generators.Genjs;
-import hxmc.es.Splits;
 import hxmc.es.Es;
+import haxe.io.Path;
+import core.TFunctions.*;
+import generators.Genjs;
 import hxmc.es.Es.EsTools.*;
 import hxmc.es.Chunk;
 
@@ -103,7 +95,6 @@ class TsDeclarations {
 		for (n in raw) b.add("declare var " + n + ": any;\n");
 		sys.io.File.saveContent(Path.join([dir, "_externs.d.ts"]), b.toString());
 	}
-
 
 	// `<output>.d.ts`: what @:expose puts on the global object, declared (global, a namespace per path): a class, its
 	// public API (and its ancestors' that are not exposed themselves), a static function, a static variable (its value

@@ -2101,21 +2101,13 @@ class Chunk {
 		return found;
 	}
 
-	// (hot: the setter of its functions, which a patch sets them by: `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`)
+	// a module's fields (Haxe 5's module-level functions and variables) as declarations at the file's top level, a variable
+	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose
 	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		var m = fieldsModule(c);
-		if (hot != null) {
-			var n = new Sym(SLocal, "name"), v = new Sym(SLocal, "value");
-			var cases:Array<Case> = [
-				for (f in c.clStatics)
-					if (item.fns.exists(f))
-						{tests: [ex(EStr(f.cfName))], body: [st(SExpr(ex(EAssign("=", ex(EId(item.fns.get(f).name)), ex(EId(v)))))), st(SBreak(null))]}
-			];
-			if (cases.length > 0)
-				deferredStatics.push(st(SExpr(ex(ECall(patcher.hotStatic("module"), [
-					ex(EStr(item.path)),
-					ex(EFn({params: [n, v], rest: false, arrow: true, body: [st(SSwitch(ex(EId(n)), cases))]}))
-				])))));
+		if (patcher != null) {
+			var setter = patcher.moduleSetter(item, c);
+			if (setter != null) deferredStatics.push(setter);
 		}
 		// (@:expose: at the module's path, as Genjs has it; a function where it is declared, a variable once it has its value)
 		function expose(f:TClassField, later:Bool)
