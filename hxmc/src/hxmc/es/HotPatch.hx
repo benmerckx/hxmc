@@ -176,7 +176,7 @@ class HotPatch {
 		parts.set("ctor", Hot.hash(ctorText.toString()));
 		// (the variables, as Haxe has them: their values are set in the constructor)
 		var vars = new Map<String, TClassField>();
-		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !chunk.isBacked(f)) {
+		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !chunk.accessors.isBacked(f)) {
 			parts.set("f:" + f.cfName, "");
 			vars.set("f:" + f.cfName, f);
 		}

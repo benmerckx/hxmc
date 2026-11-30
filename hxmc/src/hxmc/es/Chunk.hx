@@ -305,6 +305,8 @@ class Chunk {
 	final placement:StaticsPlacement;
 	// (TypeScript) the declarations (TsDeclarations)
 	final tsDecls:TsDeclarations;
+	// the properties as accessors (Accessors)
+	final accessors:Accessors;
 	final hotItems:Array<{
 		file:OutFile,
 		item:Item,
@@ -337,6 +339,7 @@ class Chunk {
 		moduleOrder = new ModuleOrder(this);
 		placement = new StaticsPlacement(this);
 		tsDecls = new TsDeclarations(this);
+		accessors = new Accessors(this);
 		for (c in splits.chunks) files.push(new OutFile(files.length, c));
 		// (modules: the entry is the main module's file, when they have one path)
 		if (modules) files[0].path = Path.withoutDirectory(com.file);
@@ -803,8 +806,8 @@ class Chunk {
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
-		p.accessor = accessorEx;
-		p.backed = backedEx;
+		p.accessor = accessors.accessorEx;
+		p.backed = accessors.backedEx;
 		p.smap = smap != null ? smap : f.smap;
 		p.hot = hot != null;
 		return p;
@@ -1292,171 +1295,6 @@ class Chunk {
 	var props:Null<Properties> = null;
 	var propsOn = false;
 
-	// the families decided: what all the code told, and the statics with storage set after their classes (`#x` is the
-	// class body's), which cannot change
-	function decideProperties() {
-		for (item in items) for (f in item.statics) if (props.mayBack(f) && !item.inBody.get(f)) props.exclude(f, "a static set after its class");
-		props.decide();
-		if (Gctx.rawDefined(com, "hxmc.js.properties_report")) Sys.println(props.report());
-	}
-
-	// an accessor's call as its family is: the property (`o.x`; `o.x = v`, its value used for nothing), else the call
-	// (and through `super`, where the family keeps its methods); TypeScript's `o["get_x"]()` (protected) `o["x"]`
-	function accessorEx(a:TClassField, call:Ex, discarded:Bool):Ex {
-		var f = props == null ? null : props.familyOf(a);
-		if (f == null) return call;
-		var getter = f.isGetter(a);
-		return switch call.def {
-			case ECall(m = {def: EField(o, _, _) | EFriend(o, _)}, args) if ((getter ? args.length == 0 : discarded && args.length == 1)
-				&& !(o.def.match(ESuper) && f.keeps(getter))):
-				var prop = switch m.def {
-					case EField(_, _, ns): Lower.field(o, f.property.cfName, ns, m.pos);
-					case _: ex(EFriend(o, f.property.cfName), m.pos);
-				}
-				getter ? prop : ex(EAssign("=", prop, args[0]), call.pos);
-			case _: call;
-		}
-	}
-
-	// a property's storage as its family is: the class's #private field (`o.#x`), else the field
-	function backedEx(p:TClassField, field:Ex):Ex {
-		if (props == null || !props.backed(p)) return field;
-		return switch field.def {
-			case EField(o, _, _) | EFriend(o, _): ex(EPrivate(o, p.cfName), field.pos);
-			case _: field;
-		}
-	}
-
-	// whether a property's storage is a #private field
-	inline function isBacked(f:TClassField):Bool return props != null && props.backed(f);
-
-	// a static's member (its value in the class's body): of a property with storage, the #private field
-	function staticMember(c:TClass, f:TClassField, v:Null<Ex>):Member
-		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), v, true, f.cfType)));
-
-	// a class's members, its accessors of properties that change as JS accessors: the accessor itself, or (its family keeps
-	// them as methods) the method and, after the class's first accessor of the family, the JS accessors that call it, or
-	// the ancestor's through `super` where the class has only one of the pair (a JS accessor hides its ancestors' pair);
-	// the storage of its properties with storage, #private fields, first (`statics`: those with values in the body)
-	function accessorMembers(item:Item, c:TClass, members:Array<Member>):Array<Member> {
-		if (props == null) return members;
-		var out:Array<Member> = [];
-		for (st in [false, true]) for (f in (st ? c.clStatics : c.clFields))
-			if (isBacked(f) && !(st && item.statics.contains(f))) out.push(MField(KPrivate(f.cfName), null, st, f.cfType));
-		for (i in 0...members.length) {
-			var cf = item.memberFields[i];
-			// (TypeScript: the storage's declaration, above)
-			if (cf != null && isBacked(cf)) continue;
-			var fam = cf == null ? null : props.familyOf(cf);
-			if (fam == null) {
-				out.push(members[i]);
-				continue;
-			}
-			var getter = fam.isGetter(cf);
-			switch members[i] {
-				case MMethod(_, fn, isStatic, MkMethod) if (!fam.keeps(getter)):
-					// (TypeScript: a setter returns nothing)
-					var f = getter || !tsOut ? fn : withBody(fn, voidReturns(fn.body));
-					out.push(prot(fam.property, MMethod(fieldKey(fam.property.cfName, isStatic ? sns(c) : ins(c)), f, isStatic, getter ? MkGet : MkSet)));
-				case m:
-					out.push(m);
-			}
-			if (firstAccessor(item, cf, fam)) for (m in jsAccessors(c, fam)) out.push(prot(fam.property, m));
-		}
-		return out;
-	}
-
-	// a function's copy, of other statements
-	static function withBody(f:Fn, body:Array<St>):Fn return {
-		params: f.params,
-		rest: f.rest,
-		body: body,
-		arrow: f.arrow,
-		name: f.name,
-		ret: f.ret,
-		tparams: f.tparams,
-		optFrom: f.optFrom,
-		thisAny: f.thisAny,
-		ctor: f.ctor,
-		pos: f.pos,
-		contextual: f.contextual
-	};
-
-	// statements whose `return v` (not a nested function's) are `v; return`
-	static function voidReturns(body:Array<St>):Array<St> {
-		var out = [];
-		for (s in body) switch s.def {
-			case SReturn(v) if (v != null):
-				out.push(st(SExpr(v), s.pos));
-				out.push(st(SReturn(null), s.pos));
-			case _:
-				out.push(st(switch s.def {
-					case SIf(c, a, b): SIf(c, voidReturns(a), b == null ? null : voidReturns(b));
-					case SBlock(b): SBlock(voidReturns(b));
-					case SWhile(c, b): SWhile(c, voidReturns(b));
-					case SDoWhile(b, c): SDoWhile(voidReturns(b), c);
-					case SFor(i, t, u, b): SFor(i, t, u, voidReturns(b));
-					case SForOf(k, v, o, b): SForOf(k, v, o, voidReturns(b));
-					case STry(b, p, h): STry(voidReturns(b), p, voidReturns(h));
-					case SSwitch(on, cases): SSwitch(on, [for (c in cases) ({tests: c.tests, body: voidReturns(c.body), comments: c.comments} : Case)]);
-					case SLabel(l, b): SLabel(l, voidReturns([b])[0]);
-					case d: d;
-				}, s.pos));
-		}
-		return out;
-	}
-
-	static function firstAccessor(item:Item, cf:TClassField, fam:Properties.Family):Bool {
-		for (x in item.memberFields) if (x != null && (fam.isGetter(x) || fam.setters.indexOf(x) >= 0)) return x == cf;
-		return false;
-	}
-
-	// (a property in `$hx.properties`: one JavaScript does not have as its own)
-	function reflected(p:TClassField):Bool return props == null || props.unchanged(p);
-
-	// (c's own accessor of the list, its code in the output)
-	static function ownAccessor(c:TClass, l:Array<TClassField>, isStatic:Bool):Null<TClassField> {
-		for (x in (isStatic ? c.clStatics : c.clFields))
-			if (x.cfKind.match(Method(_)) && x.cfExpr != null && x.cfExpr.eexpr.match(TFunction(_)) && l.indexOf(x) >= 0) return x;
-		return null;
-	}
-
-	static function inheritedAccessor(c:TClass, l:Array<TClassField>):Bool {
-		var s = c.clSuper;
-		while (s != null) {
-			if (ownAccessor(s.cls, l, false) != null) return true;
-			s = s.cls.clSuper;
-		}
-		return false;
-	}
-
-	// the JS accessors c needs besides its accessors that are JS accessors themselves: none unless c has one of fam's; then
-	// one calling c's accessor that stays a method, or the ancestor's through `super`
-	function jsAccessors(c:TClass, fam:Properties.Family):Array<Member> {
-		var isStatic = fam.statics;
-		var halves = [for (getter in [true, false]) {
-			var l = getter ? fam.getters : fam.setters;
-			if (l.length == 0) continue;
-			{getter: getter, own: ownAccessor(c, l, isStatic), inherited: !isStatic && inheritedAccessor(c, l)};
-		}];
-		var out:Array<Member> = [];
-		if (!Lambda.exists(halves, h -> h.own != null && (!fam.keeps(h.getter) || !h.inherited))) return out;
-		var ns = isStatic ? sns(c) : ins(c), name = fam.property.cfName;
-		for (h in halves) {
-			if (h.own != null && !fam.keeps(h.getter)) continue;
-			if (h.own == null && !h.inherited) continue;
-			var on = ex(h.own != null ? EThis : ESuper);
-			var v = new Sym(SLocal, "v");
-			// (TypeScript: of the property's type)
-			v.type = fam.property.cfType;
-			var body = if (h.getter)
-				[st(SReturn(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [])) : Lower.field(on, name, ns)))]
-			else
-				[st(SExpr(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [ex(EId(v))])) : ex(EAssign("=", Lower.field(on, name, ns), ex(EId(v))))))];
-			out.push(MMethod(fieldKey(name, ns), {params: h.getter ? [] : [v], rest: false, arrow: false, body: body, ret: h.getter ? fam.property.cfType : null}, isStatic, h.getter ? MkGet : MkSet));
-		}
-		return out;
-	}
 
 	// ------------------------------------------------------------------ modules: the files, their order
 
@@ -1957,7 +1795,7 @@ class Chunk {
 
 	function write() {
 		flags();
-		if (props != null) decideProperties();
+		if (props != null) accessors.decideProperties();
 		if (modules) {
 			writeModules();
 			return;
@@ -2269,9 +2107,9 @@ class Chunk {
 						// (a getter: the interfaces may be defined later, a module of a cycle)
 						head.push(MMethod(KComputed(rt("interfaces")), {params: [], rest: false, arrow: false, body: [st(SReturn(ex(EArray([for (i in c.clImplements) type(TClassDecl(i.cls), c.clPos)]))))]}, true, MkGet));
 					if (properties) {
-						var a = codegen.Codegen.getProperties(c.clFields.toArray().filter(reflected));
+						var a = codegen.Codegen.getProperties(c.clFields.toArray().filter(accessors.reflected));
 						if (a.length > 0) head.push(MField(KComputed(rt("properties")), ex(EObject([for (x in a) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
-						var s = codegen.Codegen.getProperties(c.clStatics.toArray().filter(reflected));
+						var s = codegen.Codegen.getProperties(c.clStatics.toArray().filter(accessors.reflected));
 						if (s.length > 0) head.push(MField(KComputed(rt("staticProperties")), ex(EObject([for (x in s) ({key: key(x.name), value: ex(EStr(x.field))} : Prop)])), true, TDynamic(null)));
 					}
 					switch Texpr.buildMetadata(com.basic, item.t) {
@@ -2303,8 +2141,8 @@ class Chunk {
 								l.expr(f.cfExpr);
 							});
 							(modules ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
-						} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(staticMember(c, f, v));
-						else later.push(staticMember(c, f, v));
+						} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(accessors.staticMember(c, f, v));
+						else later.push(accessors.staticMember(c, f, v));
 					}
 					var init = item.init;
 					if (init != null && item.initInBody) head.push(MStaticBlock(init));
@@ -2313,7 +2151,7 @@ class Chunk {
 						for (s in initStatements(init)) after.push(s);
 					}
 					// (TypeScript: a static of an ancestor's name, which Haxe lets differ and TypeScript's class checks as its own)
-					var members = head.concat(later).concat(accessorMembers(item, c, d.members));
+					var members = head.concat(later).concat(accessors.accessorMembers(item, c, d.members));
 					var after:Array<Prop> = [];
 					// (modules: an abstract's implementation an object of its functions, where it can be: abstracts)
 					var asConst = false;
@@ -2380,7 +2218,7 @@ class Chunk {
 					if (instanceFields) {
 						var vars:Array<Prop> = [
 							for (f in c.clFields)
-								if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !isBacked(f)) ({key: fieldKey(f.cfName, ins(c)), value: ex(ENull)} : Prop)
+								if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) ({key: fieldKey(f.cfName, ins(c)), value: ex(ENull)} : Prop)
 						];
 						if (vars.length > 0)
 							body.push(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")), [ex(EMember(ex(EId(item.sym)), "prototype")), ex(EObject(vars))])))));
