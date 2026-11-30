@@ -1,21 +1,101 @@
 package hxmc.es;
 
+import haxe.io.Path;
 import core.TType;
 import core.Globals.*;
 import core.TFunctions.*;
+import core.Error;
+import generators.Gctx;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
 import hxmc.es.Chunk;
 
 using StringTools;
-// -D hxmc.js.hot: the patch a build makes of the program running (Hot), from the files' declarations as Chunk assembled
-// them; its constructors, which ask js.Hot first
-@:access(hxmc.es.Chunk)
-class HotPatch {
-	final chunk:Chunk;
 
-	public function new(chunk:Chunk) {
-		this.chunk = chunk;
+// -D hxmc.js.hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
+// the declarations as the files assembled them (itemDecl), compared part by part (hotPatch); the classes' constructors
+// ask js.Hot first (classStatement), modules' functions get a setter (moduleFieldsDecl)
+class HotChunk extends Chunk {
+	final hot:Hot;
+	// the files' declarations as they were assembled: what each wrote, its class, object or enum
+	final hotItems:Array<{
+		file:OutFile,
+		item:Item,
+		pieces:Array<St>,
+		decl:Null<ClassDecl>,
+		object:Null<Array<Prop>>,
+		enumArgs:Null<Array<Ex>>
+	}> = [];
+	// the patch's file
+	var hotFile:Null<OutFile> = null;
+
+	public function new(com:Gctx) {
+		super(com);
+		if (!modules) Error.abort("hxmc.js.hot: es-modules's (-D hxmc.js=es-modules)", core.Globals.nullPos);
+		// (a patch is JavaScript the running program imports, which TypeScript's output is not until compiled)
+		if (tsOut) Error.abort("hxmc.js.hot: not with TypeScript's output (an output named .ts)", core.Globals.nullPos);
+		if (Gctx.definedValueSafe(com, "hxmc.js.minify") != "")
+			Error.abort("hxmc.js.hot: not minified (a patch names what the running program has by its names)", core.Globals.nullPos);
+		hot = new Hot(Path.directory(com.file));
+	}
+
+	// (the patch's file, before the files' names are settled)
+	override function assembleModules():Array<Array<St>> {
+		var docs = super.assembleModules();
+		hotPatch(docs);
+		return docs;
+	}
+
+	override function runtimeValues():Null<Map<String, String>> return ["bind" => Runtime.HOT_BIND];
+
+	// the files written, the runtime's parts and the patch compared with the program running's; the patch's file, where
+	// it can be one; the record of the build
+	override function writeOutput(dir:String, decls:Array<String>) {
+		super.writeOutput(dir, decls);
+		hot.runtime([for (k in Runtime.closure(rtUsed).keys()) k]);
+		hot.compare(hotFile != null);
+		var patch = hotFile != null && hot.reload == null ? hotFile.path : null;
+		if (patch != null) {
+			sys.FileSystem.createDirectory(Path.join([dir, Hot.DIR]));
+			var b = new StringBuf();
+			b.add(header());
+			b.add(imports(hotFile, patch));
+			b.add("\n");
+			b.add(decls[hotFile.id]);
+			save(Path.join([dir, patch]), b.toString(), hotFile.smap);
+		}
+		hot.save(patch);
+	}
+
+	override function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
+		var p = super.printer(f, smap, names);
+		p.hot = true;
+		return p;
+	}
+
+	override function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>,
+			exposed:Array<St>):Null<{decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>}> {
+		var from = body.length;
+		var r = super.itemDecl(body, file, item, after, deferredStatics, exposed);
+		if (r != null) hotItems.push({
+			file: file,
+			item: item,
+			pieces: body.slice(from),
+			decl: r.decl,
+			object: r.object,
+			enumArgs: r.enumArgs
+		});
+		return r;
+	}
+
+	// (its constructor asks js.Hot first; but js.Hot's)
+	override function classStatement(item:Item, cls:ClassDecl):St
+		return super.classStatement(item, item.path == "js.Hot" ? cls : {name: cls.name, superClass: cls.superClass, members: hotConstructor(cls, cls.members)});
+
+	override function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
+		var setter = moduleSetter(item, c);
+		if (setter != null) deferredStatics.push(setter);
+		super.moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 	}
 
 	// (-D hxmc.js.hot) the build's declarations compared with those of the program running (Hot), part by part: where
@@ -23,29 +103,29 @@ class HotPatch {
 	// with js.Hot's functions, at once:
 	//   Hot.apply([Hot.cls(C, class C$hot extends S { ... }, {...}), Hot.enumeration(E, {...}), ...])
 	// else the reasons to start again (Hot.restart)
-	public function hotPatch(docs:Array<Array<St>>) {
+	function hotPatch(docs:Array<Array<St>>) {
 		// (the bindings the files export, by their files)
 		var owner = new Map<Sym, Int>();
-		for (f in chunk.files) for (item in f.items) owner.set(item.sym, f.id);
-		for (k => s in chunk.moduleFields) {
-			var o = chunk.moduleFieldOwner.get(k);
+		for (f in files) for (item in f.items) owner.set(item.sym, f.id);
+		for (k => s in moduleFields) {
+			var o = moduleFieldOwner.get(k);
 			if (o != null) owner.set(s, o.file);
 		}
-		for (a => x in chunk.abstractTypes) owner.set(x.sym, x.file);
-		for (r in chunk.requires) owner.set(r.sym, -1);
-		for (f in chunk.files) if (f.path != null) chunk.hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
+		for (a => x in abstractTypes) owner.set(x.sym, x.file);
+		for (r in requires) owner.set(r.sym, -1);
+		for (f in files) if (f.path != null) hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
 		// (in the files while its code is built, which notes what it uses: Chunk.use)
-		var patch = new OutFile(chunk.files.length, null);
-		chunk.files.push(patch);
+		var patch = new OutFile(files.length, null);
+		files.push(patch);
 		var changes:Array<Ex> = [];
 		// (the bindings the patch's code names, the files it is of)
 		var used = new Map<Sym, Bool>();
 		var from = new Map<Int, Bool>();
-		var was = chunk.current;
-		chunk.current = patch.id;
-		for (h in chunk.hotItems) {
+		var was = current;
+		current = patch.id;
+		for (h in hotItems) {
 			// (what is printed apart, of the declaration's file, and the bindings it names)
-			var p = chunk.printer(h.file);
+			var p = printer(h.file);
 			var names = new Map<Sym, Bool>();
 			p.bind = s -> {
 				names.set(s, true);
@@ -73,7 +153,7 @@ class HotPatch {
 							for (s in h.pieces) if (!s.def.match(SBlank)) p.statement(s);
 							p.toString();
 						});
-						if (chunk.hot.unit(path, ["code" => Hot.hash(code.text)]) != null) chunk.hot.restart(path + ": changed (a patch changes classes, enums, abstracts' implementations and modules' functions)");
+						if (hot.unit(path, ["code" => Hot.hash(code.text)]) != null) hot.restart(path + ": changed (a patch changes classes, enums, abstracts' implementations and modules' functions)");
 						null;
 				}
 			if (change == null) continue;
@@ -81,16 +161,16 @@ class HotPatch {
 			// (a declaration's, but a module's functions', which the patch names by the module's path)
 			if (h.decl != null || h.object != null || h.enumArgs != null) used.set(h.item.sym, true);
 		}
-		chunk.current = was;
-		if (changes.length == 0 || chunk.hot.first) {
-			chunk.files.pop();
+		current = was;
+		if (changes.length == 0 || hot.first) {
+			files.pop();
 			return;
 		}
-		chunk.current = patch.id;
+		current = patch.id;
 		var code = st(SExpr(ex(ECall(hotStatic("apply"), [ex(EArray(changes))]))));
-		chunk.current = was;
-		chunk.rtFiles.set(patch.id, true);
-		patch.path = chunk.hot.patchPath();
+		current = was;
+		rtFiles.set(patch.id, true);
+		patch.path = hot.patchPath();
 		for (s in used.keys()) {
 			var f = owner.get(s);
 			if (f == null) continue;
@@ -99,14 +179,14 @@ class HotPatch {
 		}
 		patch.deps.sort(Reflect.compare);
 		// (its locals' names: those of the files its code is of)
-		for (f in from.keys()) for (n in chunk.localsOf(f).keys()) chunk.localsOf(patch.id).set(n, true);
+		for (f in from.keys()) for (n in localsOf(f).keys()) localsOf(patch.id).set(n, true);
 		docs.push([code]);
-		chunk.hotFile = patch;
+		hotFile = patch;
 	}
 
 	// (modules) a module's functions, which other modules cannot assign (an ES module's binding): the setter a patch sets
 	// them by, `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`; null where it has none
-	public function moduleSetter(item:Item, c:TClass):Null<St> {
+	function moduleSetter(item:Item, c:TClass):Null<St> {
 		var n = new Sym(SLocal, "name"), v = new Sym(SLocal, "value");
 		var cases:Array<Case> = [
 			for (f in c.clStatics)
@@ -123,8 +203,8 @@ class HotPatch {
 	// (hot) js.Hot, which the program has with -D hxmc.js.hot (JsGen), and its function `name`, used by the file being
 	// assembled
 	function hotStatic(name:String):Ex {
-		var c = chunk.byPath.get("js.Hot").cls;
-		return Lower.field(chunk.type(TClassDecl(c), c.clPos), name, Chunk.sns(c));
+		var c = byPath.get("js.Hot").cls;
+		return Lower.field(type(TClassDecl(c), c.clPos), name, Chunk.sns(c));
 	}
 
 	// (hot) a member's key as a part's name has it
@@ -183,13 +263,13 @@ class HotPatch {
 		parts.set("ctor", Hot.hash(ctorText.toString()));
 		// (the variables, as Haxe has them: their values are set in the constructor)
 		var vars = new Map<String, TClassField>();
-		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !chunk.accessors.isBacked(f)) {
+		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) {
 			parts.set("f:" + f.cfName, "");
 			vars.set("f:" + f.cfName, f);
 		}
 		var superClass = d.superClass == null ? null : print(() -> p.expr(d.superClass, 0));
 		parts.set("super", superClass == null ? "" : Hot.hash(superClass.text));
-		var diff = chunk.hot.unit(path, parts);
+		var diff = hot.unit(path, parts);
 		if (diff == null) return null;
 		var fresh:Array<Member> = [];
 		function add(part:String) {
@@ -281,7 +361,7 @@ class HotPatch {
 			parts.set(part, part.startsWith("v:") ? "" : Hot.hash(printed.text));
 			byPart.set(part, {prop: x, names: printed.names});
 		}
-		var diff = chunk.hot.unit(path, parts);
+		var diff = hot.unit(path, parts);
 		if (diff == null) return null;
 		var fresh:Array<Prop> = [];
 		function add(part:String) {
@@ -320,10 +400,10 @@ class HotPatch {
 				var printed = print(() -> p.expr(x.value, 0));
 				parts.set("c:" + (i++) + ":" + hotKey(p, k) + ":" + (x.value.def.match(ENull) ? "n" : "f"), Hot.hash(printed.text));
 		}
-		var diff = chunk.hot.unit(path, parts);
+		var diff = hot.unit(path, parts);
 		if (diff == null) return null;
 		if (diff.removed.length > 0) {
-			chunk.hot.restart(path + ": constructors removed or moved");
+			hot.restart(path + ": constructors removed or moved");
 			return null;
 		}
 		for (a in args) take(print(() -> p.expr(a, 0)));
@@ -344,7 +424,7 @@ class HotPatch {
 				fns.set(f.cfName, {fn: fn, names: printed.names});
 			} else if (item.values.exists(f)) parts.set("v:" + f.cfName, "");
 		}
-		var diff = chunk.hot.unit(path, parts);
+		var diff = hot.unit(path, parts);
 		if (diff == null) return null;
 		var o:Array<Prop> = [];
 		for (part in diff.changed) if (part.startsWith("fn:")) {
@@ -360,7 +440,7 @@ class HotPatch {
 	// (hot) a class's members with its constructor first asking js.Hot whether a patch replaced it (one with only that,
 	// where the class has none):
 	//   if (Hot.patched(C)) return Hot.construct(C, arguments, new.target);
-	public function hotConstructor(d:ClassDecl, members:Array<Member>):Array<Member> {
+	function hotConstructor(d:ClassDecl, members:Array<Member>):Array<Member> {
 		var self = ex(EId(d.name));
 		var check = st(SIf(ex(ECall(hotStatic("patched"), [self])), [
 			st(SReturn(ex(ECall(hotStatic("construct"), [self, ex(ERaw([RText("arguments")])), ex(ERaw([RText("new.target")]))]))))

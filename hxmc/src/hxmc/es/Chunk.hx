@@ -146,11 +146,6 @@ class Chunk {
 	// TypeScript (es-modules, an output named `.ts`): the files are `.ts`, with types (Ts)
 	final tsOut:Bool;
 	final ext:String;
-	// -D hxmc.js.hot (es-modules): the build compared with the program running, a patch of its classes (Hot); the
-	// declarations of the files as they were assembled (body), the patch's file
-	final hot:Null<Hot>;
-	// (hot) what makes the patch (HotPatch)
-	final patcher:Null<HotPatch>;
 	// (modules) the files' order (ModuleOrder)
 	final moduleOrder:ModuleOrder;
 	// where the statics go (StaticsPlacement)
@@ -161,15 +156,6 @@ class Chunk {
 	final accessors:Accessors;
 	// the splits' loading (SplitImports)
 	final splitImports:SplitImports;
-	final hotItems:Array<{
-		file:OutFile,
-		item:Item,
-		pieces:Array<St>,
-		decl:Null<ClassDecl>,
-		object:Null<Array<Prop>>,
-		enumArgs:Null<Array<Ex>>
-	}> = [];
-	var hotFile:Null<OutFile> = null;
 
 	public function new(com:Gctx) {
 		this.com = com;
@@ -181,15 +167,6 @@ class Chunk {
 		// (the fields' names: the program's whole, which modules others may import are not)
 		if (modules && Gctx.rawDefined(com, "hxmc.js.minify.fields"))
 			Error.abort("hxmc.js.minify.fields: the bundled output's (hxmc.js=es), not es-modules's: what imports a module reads its fields by their names", core.Globals.nullPos);
-		hot = if (!Gctx.rawDefined(com, "hxmc.js.hot")) null else {
-			if (!modules) Error.abort("hxmc.js.hot: es-modules's (-D hxmc.js=es-modules)", core.Globals.nullPos);
-			// (a patch is JavaScript the running program imports, which TypeScript's output is not until compiled)
-			if (tsOut) Error.abort("hxmc.js.hot: not with TypeScript's output (an output named .ts)", core.Globals.nullPos);
-			if (Gctx.definedValueSafe(com, "hxmc.js.minify") != "")
-				Error.abort("hxmc.js.hot: not minified (a patch names what the running program has by its names)", core.Globals.nullPos);
-			new Hot(Path.directory(com.file));
-		}
-		patcher = hot == null ? null : new HotPatch(this);
 		moduleOrder = new ModuleOrder(this);
 		placement = new StaticsPlacement(this);
 		tsDecls = new TsDeclarations(this);
@@ -208,7 +185,8 @@ class Chunk {
 	public static function generate(com:Gctx) {
 		SuperFirst.run(com);
 		filters.ES6Ctors.rewriteCtors(com);
-		var c = new Chunk(com);
+		// (-D hxmc.js.hot: a patch of the program running too, HotChunk)
+		var c = Gctx.rawDefined(com, "hxmc.js.hot") ? new HotChunk(com) : new Chunk(com);
 		if (com.debug || Gctx.defined(com, core.Define.JsSourceMap) || Gctx.defined(com, core.Define.SourceMap)) c.maps = true;
 		inline function phase(name:String, f:Void->Void) {
 			var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", name]);
@@ -664,7 +642,6 @@ class Chunk {
 		p.accessor = accessors.accessorEx;
 		p.backed = accessors.backedEx;
 		p.smap = smap != null ? smap : f.smap;
-		p.hot = hot != null;
 		return p;
 	}
 
@@ -1155,6 +1132,14 @@ class Chunk {
 	function writeModules() {
 		var dir = Path.directory(com.file);
 		if (dir != "") sys.FileSystem.createDirectory(dir);
+		var docs = assembleModules();
+		aliases();
+		newMaps();
+		writeOutput(dir, printAll(docs));
+	}
+
+	// (modules) each file's code, assembled as the file being lowered (its names not settled yet: aliases)
+	function assembleModules():Array<Array<St>> {
 		tight = Gctx.definedValueSafe(com, "hxmc.js.minify") != "";
 		prepareFieldNames();
 		splitImports.nameSplitKeys();
@@ -1164,11 +1149,14 @@ class Chunk {
 			body(f);
 		}];
 		current = 0;
-		// (hot: the patch's file, before the files' names are settled)
-		if (hot != null) patcher.hotPatch(docs);
-		aliases();
-		newMaps();
-		var decls = printAll(docs);
+		return docs;
+	}
+
+	// what the runtime's functions take of the build (Runtime.source's values): none
+	function runtimeValues():Null<Map<String, String>> return null;
+
+	// (modules) the files, printed (decls), written: the modules, the runtime, the entry
+	function writeOutput(dir:String, decls:Array<String>) {
 		// (what the printing found the files use (class heads' interfaces): imported too)
 		for (f in files) for (s => from in f.needs) if (from >= 0 && from != f.id && !f.deps.contains(from) && hasValue(files[from])) f.deps.push(from);
 		for (f in files) if (!barrelMembers.exists(f.id)) f.deps = barrelDeps(f, f.deps);
@@ -1178,7 +1166,7 @@ class Chunk {
 			rtUsed.set("loadModule", true);
 		}
 		var registered = new Map<Int, Bool>();
-		var rtValues = hot == null ? null : ["bind" => Runtime.HOT_BIND];
+		var rtValues = runtimeValues();
 		var rtSource = Runtime.source(rtUsed, n -> {
 			var item = byPath.get(n);
 			if (item == null) return null;
@@ -1260,21 +1248,6 @@ class Chunk {
 		b.add(p.toString());
 		save(com.file, b.toString(), files[0].smap);
 		if (splits.hasSplits()) prune(dir, written);
-		if (hot != null) {
-			hot.runtime([for (k in Runtime.closure(rtUsed).keys()) k]);
-			hot.compare(hotFile != null);
-			var patch = hotFile != null && hot.reload == null ? hotFile.path : null;
-			if (patch != null) {
-				sys.FileSystem.createDirectory(Path.join([dir, Hot.DIR]));
-				var b = new StringBuf();
-				b.add(header());
-				b.add(imports(hotFile, patch));
-				b.add("\n");
-				b.add(decls[hotFile.id]);
-				save(Path.join([dir, patch]), b.toString(), hotFile.smap);
-			}
-			hot.save(patch);
-		}
 	}
 
 	// the output's flags, from what the code refers to
@@ -1799,36 +1772,7 @@ class Chunk {
 			case _:
 		}
 		if (anyInterface) body.push(st(SBlank));
-		for (item in file.items) {
-			var from = body.length;
-			var hotDecl:Null<ClassDecl> = null;
-			var hotObject:Null<Array<Prop>> = null;
-			var hotEnumArgs:Null<Array<Ex>> = null;
-			switch item.t {
-				case TClassDecl(c) if (fieldsModule(c) != null):
-					moduleFieldsDecl(body, item, c, deferredStatics, exposed);
-				case TClassDecl(c) if (hasClassFlag(c, CInterface)):
-					if (tsOut) body.push(exp(st(SInterface(item.sym, c))));
-					continue;
-				case TClassDecl(c):
-					var r = classDecl(body, item, c, after, deferredStatics, exposed);
-					hotDecl = r.decl;
-					hotObject = r.object;
-				case TEnumDecl(e):
-					hotEnumArgs = enumDecl(body, item, e, names || refs.exists("Type.getEnumName"));
-					if (resolveEnum) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
-				case _:
-			}
-			if (hot != null) hotItems.push({
-				file: file,
-				item: item,
-				pieces: body.slice(from),
-				decl: hotDecl,
-				object: hotObject,
-				enumArgs: hotEnumArgs
-			});
-			body.push(st(SBlank));
-		}
+		for (item in file.items) if (itemDecl(body, file, item, after, deferredStatics, exposed) != null) body.push(st(SBlank));
 		if (after.length > 0 || deferredStatics.length > 0 || exposed.length > 0) {
 			body.push(st(SGroup(after)));
 			body.push(st(SGroup(deferredStatics)));
@@ -1841,6 +1785,31 @@ class Chunk {
 			for (i in 0...types.length) body.insert(i, types[i]);
 		}
 		return body;
+	}
+
+	// an item's declaration in its file's body: its class, object or enum (what it writes of them, for hot reload); null for an
+	// interface, which has no value
+	function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>,
+			exposed:Array<St>):Null<{decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>}> {
+		var decl:Null<ClassDecl> = null;
+		var object:Null<Array<Prop>> = null;
+		var enumArgs:Null<Array<Ex>> = null;
+		switch item.t {
+			case TClassDecl(c) if (fieldsModule(c) != null):
+				moduleFieldsDecl(body, item, c, deferredStatics, exposed);
+			case TClassDecl(c) if (hasClassFlag(c, CInterface)):
+				if (tsOut) body.push(exp(st(SInterface(item.sym, c))));
+				return null;
+			case TClassDecl(c):
+				var r = classDecl(body, item, c, after, deferredStatics, exposed);
+				decl = r.decl;
+				object = r.object;
+			case TEnumDecl(e):
+				enumArgs = enumDecl(body, item, e, names || refs.exists("Type.getEnumName"));
+				if (resolveEnum) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
+			case _:
+		}
+		return {decl: decl, object: object, enumArgs: enumArgs};
 	}
 
 	// a class's members: its head (the runtime's name, interfaces, properties, `__meta__`), its statics where they can be in its
@@ -1936,14 +1905,14 @@ class Chunk {
 	}
 
 	// a class's declaration in its file: a class, or (modules) an abstract's implementation as an object; then what the
-	// runtime has of it (instance fields, the class by name) and what it exposes. For hot reload: the class or object written
+	// runtime has of it (instance fields, the class by name) and what it exposes; the class or object written
 	function classDecl(body:Array<St>, item:Item, c:TClass, after:Array<St>, deferredStatics:Array<St>, exposed:Array<St>):{decl:Null<ClassDecl>, object:Null<Array<Prop>>} {
 		var d = item.decl;
 		var members = classMembers(item, c, after, deferredStatics);
 		var assigned:Array<Prop> = [];
 		var o = implObject(c, d, members, assigned);
 		var object = o.object, asConst = o.asConst;
-		var hotDecl:Null<ClassDecl> = null;
+		var cls:Null<ClassDecl> = null;
 		if (object != null) {
 			var init = ex(EObject(object));
 			if (asConst) init = ex(EAsType(init, "const"));
@@ -1957,7 +1926,7 @@ class Chunk {
 			}, p.value)))));
 		} else {
 			if (tsOut && staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
-			hotDecl = {
+			cls = {
 				name: d.name,
 				superClass: d.superClass,
 				members: members,
@@ -1966,13 +1935,7 @@ class Chunk {
 				isAbstract: d.isAbstract,
 				interfaces: d.interfaces
 			};
-			// (hot: its constructor asks js.Hot first; but js.Hot's)
-			var emitted:ClassDecl = hot == null || item.path == "js.Hot" ? hotDecl : {
-				name: hotDecl.name,
-				superClass: hotDecl.superClass,
-				members: patcher.hotConstructor(hotDecl, hotDecl.members)
-			};
-			body.push(exp(st(SClass(emitted))));
+			body.push(classStatement(item, cls));
 		}
 		// (Type.getInstanceFields: the variables on the prototype, `null` until an instance has its own, as Genjs has them)
 		if (instanceFields) {
@@ -1986,8 +1949,11 @@ class Chunk {
 		if (resolveClass && !c.clKind.match(KAbstractImpl(_)))
 			body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 		expose(body, exposed, c, item);
-		return {decl: hotDecl, object: object};
+		return {decl: cls, object: object};
 	}
+
+	// a class's declaration, as a statement of its file
+	function classStatement(item:Item, cls:ClassDecl):St return exp(st(SClass(cls)));
 
 	// the bindings later files take from the file (`exported`), then main's code
 	function tail(file:OutFile, exported:Map<Sym, Bool>):String {
@@ -2105,10 +2071,6 @@ class Chunk {
 	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose
 	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		var m = fieldsModule(c);
-		if (patcher != null) {
-			var setter = patcher.moduleSetter(item, c);
-			if (setter != null) deferredStatics.push(setter);
-		}
 		// (@:expose: at the module's path, as Genjs has it; a function where it is declared, a variable once it has its value)
 		function expose(f:TClassField, later:Bool)
 			Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
@@ -2150,7 +2112,7 @@ class Chunk {
 	// `const E = $hx.declareEnum({ C: function (a, b) { this.a = a; this.b = b; }, D: null, ..., [$hx.name]: path }, meta)`:
 	// a constructor of arguments a function `new` constructs, the others `null` (the runtime makes their values); in
 	// TypeScript with the enum's declaration and its types (Ts.enumTypes, docs/js.md, Enums); its arguments of `declareEnum`
-	// (hot's)
+	// (hot reload compares them)
 	function enumDecl(body:Array<St>, item:Item, e:TEnum, named:Bool):Array<Ex> {
 		var names = [for (n in e.eConstrs.names()) n];
 		names.sort((a, b) -> e.eConstrs.find(a).efIndex - e.eConstrs.find(b).efIndex);
