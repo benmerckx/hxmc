@@ -94,10 +94,8 @@ class Corpus {
 	static final MIR_RUN_KNOWN = [
 		"CallStacks" => "interpreted frames are not in native call stacks",
 		"CallStacksGc" => "interpreted frames are not in native call stacks",
-		"ThrowStacks" => "interpreted frames are not in native call stacks, and its uncaught case runs itself as a child (Sys.programPath): under --mir-run that is the compiler",
-		"MethodAdapters" => "a function converted to another function type compares unequal to what it adapts",
-		"SafeRegionRoots" => "it runs itself as a child (Sys.programPath): under --mir-run that is the compiler",
-		"SafeRegionAlloc" => "it runs itself as a child (Sys.programPath): under --mir-run that is the compiler"
+		"ThrowStacks" => "interpreted frames are not in native call stacks, and its uncaught case runs itself as a child (Sys.programPath): under --mir-run that is the main file, as on Eval",
+		"MethodAdapters" => "a function converted to another function type compares unequal to what it adapts"
 	];
 
 	static var tool:String;

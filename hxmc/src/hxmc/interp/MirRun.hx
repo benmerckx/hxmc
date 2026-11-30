@@ -26,6 +26,8 @@ import hxmc.unsafe.Ptr;
 class MirRun {
 	// the program's arguments (--run's after its module)
 	static var args:Array<String> = [];
+	// the compilation's main file (programPath)
+	static var mainFile:Null<String> = null;
 
 	// whether the compilation is one rewrite made (generateHook: run)
 	public static function selected(com:context.Common.CommonContext):Bool
@@ -58,6 +60,7 @@ class MirRun {
 
 	@:hxmc.unsafe(gc) public static function run(com:context.Common.CommonContext) {
 		if (com.main.mainPath == null) throw "a program needs an entry point: -main <module>";
+		mainFile = com.main.mainFile;
 		hxmc.ir.Lower.simdScalar = true;
 		var mainClass = context.Common.getEntryPoint(com).cls;
 		var o = Options.read(com);
@@ -415,6 +418,11 @@ class MirRun {
 		hxmc.rt.EvalCompat.on = order;
 		Tier.lock.release();
 		Tier.unroot(f, regs, refs);
+	}
+
+	@:hxmc.export("hxmc_mir_run_program_path") static function programPath():Null<String> {
+		// (as Eval's Sys.programPath: EvalStdLibB.StdSys.programPath)
+		return mainFile == null ? null : core.Path.getFullPath(mainFile);
 	}
 
 	@:hxmc.unsafe(gc) static function setArgs() {
