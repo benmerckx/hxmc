@@ -189,6 +189,15 @@ class Printer {
 	function typeOf(s:Sym):String return types == null || s.type == null ? "" : ": " + types.type(s.type);
 
 	public function statement(s:St):Void {
+		switch s.def {
+			case SBlank:
+				blank();
+				return;
+			case SGroup(body):
+				statements(body);
+				return;
+			case _:
+		}
 		// (TypeScript: a statement with untyped code unchecked, each of its lines; not where a line may be in a
 		// template literal's)
 		if (types != null && s.def.match(SExpr(_) | SVar(_) | SReturn(_) | SThrow(_)) && hasRaw(s)) {
@@ -355,6 +364,8 @@ class Printer {
 				if (!tight) for (l in text.split("\n")) line("// " + l);
 			case SRaw(code):
 				for (l in code.split("\n")) buf.add(tabs(indent) + l + "\n");
+			case SBlank | SGroup(_):
+				statement(s);
 		}
 	}
 

@@ -97,26 +97,6 @@ private class OutFile {
 	}
 }
 
-// a file's statements as a printer takes them (one; several, which tight output declares together; a blank line):
-// assembled one file after the other, printed in parallel (Chunk.print)
-private enum Piece {
-	POne(s:St);
-	PMany(l:Array<St>);
-	PBlank;
-}
-
-private class Doc {
-	public final pieces:Array<Piece> = [];
-
-	public function new() {}
-
-	public function statement(s:St) pieces.push(POne(s));
-
-	public function statements(l:Array<St>) pieces.push(PMany(l));
-
-	public function blank() pieces.push(PBlank);
-}
-
 // what a lowering used of the program (Lower.Resolve's calls), in its order; `file`: the file its code is in
 private enum Use {
 	// (a field's code begins: what it tells of the fields' names, -D hxmc.js.minify.fields)
@@ -322,7 +302,7 @@ class Chunk {
 	final hotItems:Array<{
 		file:OutFile,
 		item:Item,
-		pieces:Array<Piece>,
+		pieces:Array<St>,
 		decl:Null<ClassDecl>,
 		object:Null<Array<Prop>>,
 		enumArgs:Null<Array<Ex>>
@@ -822,13 +802,13 @@ class Chunk {
 
 	// The files' statements, printed: each statement apart (and the blank lines after it), all in parallel (a file of most
 	// of the program's code as soon as one of a little)
-	function printAll(docs:Array<Doc>):Array<String> {
+	function printAll(docs:Array<Array<St>>):Array<String> {
 		var parts:Array<{f:OutFile, from:Int, to:Int, smap:Null<SourceMap>, names:Null<TypeNames>}> = [];
 		for (f in files) {
-			var pieces = docs[f.id].pieces, i = 0;
+			var pieces = docs[f.id], i = 0;
 			while (i < pieces.length) {
 				var j = i + 1;
-				while (j < pieces.length && pieces[j].match(PBlank)) j++;
+				while (j < pieces.length && pieces[j].def.match(SBlank)) j++;
 				parts.push({
 					f: f,
 					from: i,
@@ -843,11 +823,7 @@ class Chunk {
 		parallel([for (k in 0...parts.length) k], k -> {
 			var x = parts[k];
 			var p = printer(x.f, x.smap, x.names);
-			for (i in x.from...x.to) switch docs[x.f.id].pieces[i] {
-				case POne(s): p.statement(s);
-				case PMany(l): p.statements(l);
-				case PBlank: p.blank();
-			}
+			for (i in x.from...x.to) p.statement(docs[x.f.id][i]);
 			texts[k] = p.toString();
 		});
 		var out = [for (_ in files) new StringBuf()];
@@ -2310,7 +2286,7 @@ class Chunk {
 	// with js.Hot's functions, at once:
 	//   Hot.apply([Hot.cls(C, class C$hot extends S { ... }, {...}), Hot.enumeration(E, {...}), ...])
 	// else the reasons to start again (Hot.restart)
-	function hotPatch(docs:Array<Doc>) {
+	function hotPatch(docs:Array<Array<St>>) {
 		// (the bindings the files export, by their files)
 		var owner = new Map<Sym, Int>();
 		for (f in files) for (item in f.items) owner.set(item.sym, f.id);
@@ -2357,11 +2333,7 @@ class Chunk {
 					case _:
 						// (anything else: as it is printed)
 						var code = print(() -> {
-							for (piece in h.pieces) switch piece {
-								case POne(s): p.statement(s);
-								case PMany(l): p.statements(l);
-								case PBlank:
-							}
+							for (s in h.pieces) if (!s.def.match(SBlank)) p.statement(s);
 							p.toString();
 						});
 						if (hot.unit(path, ["code" => Hot.hash(code.text)]) != null) hot.restart(path + ": changed (a patch changes classes, enums, abstracts' implementations and modules' functions)");
@@ -2391,9 +2363,7 @@ class Chunk {
 		patch.deps.sort(Reflect.compare);
 		// (its locals' names: those of the files its code is of)
 		for (f in from.keys()) for (n in localsOf(f).keys()) localsOf(patch.id).set(n, true);
-		var doc = new Doc();
-		doc.statement(code);
-		docs.push(doc);
+		docs.push([code]);
 		hotFile = patch;
 	}
 
@@ -3357,8 +3327,8 @@ class Chunk {
 	}
 
 	// a file's types and the code that runs after them (assembled: Chunk.print prints them)
-	function body(file:OutFile):Doc {
-		var body = new Doc();
+	function body(file:OutFile):Array<St> {
+		var body:Array<St> = [];
 		var after:Array<St> = [];
 		var deferredStatics:Array<St> = [];
 		var exposed:Array<St> = [];
@@ -3369,7 +3339,7 @@ class Chunk {
 			if (reaches(c.clInit.cfExpr).keys().hasNext()) {
 				after.push(st(SComment(dot(c.clPath) + ".__init__")));
 				for (s in code) after.push(s);
-			} else body.statements(code);
+			} else body.push(st(SGroup(code)));
 		}
 		// (modules: the values of the file's enum abstracts of no implementation, `export const A = { X: ..., Y: ... } as const`): first, literals only, which
 		// the file's code may name as it loads (TypeScript: Lower names an inlined value by its object)
@@ -3377,8 +3347,8 @@ class Chunk {
 			var x = abstractTypes.get(a);
 			if (x.file != file.id) continue;
 			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
-			body.statement(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
-			body.blank();
+			body.push(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
+			body.push(st(SBlank));
 		}
 		// (the interfaces first: their values are what classes list)
 		var anyInterface = false;
@@ -3389,17 +3359,17 @@ class Chunk {
 				var args = [ex(EStr(item.path))];
 				if (supers.length > 0 || instanceFields) args.push(supers.length == 0 ? ex(ENull) : ex(EFn({params: [], rest: false, arrow: true, body: [st(SReturn(ex(EArray(supers))))]})));
 				if (instanceFields) args.push(ex(EArray([for (f in c.clFields) if (isPhysicalField(f)) ex(EFieldName(f.cfName, ins(c)))])));
-				body.statement(exp(st(SVar(VConst, [{name: item.sym, init: ex(ECall(rt("interface"), args))}]))));
-				if (resolveClass) body.statement(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
+				body.push(exp(st(SVar(VConst, [{name: item.sym, init: ex(ECall(rt("interface"), args))}]))));
+				if (resolveClass) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 				switch Texpr.buildMetadata(com.basic, item.t) {
 					case null:
-					case m: body.statement(st(SExpr(ex(EAssign("=", Lower.member(ex(EId(item.sym)), "__meta__"), lowerNow(l -> l.expr(m)))))));
+					case m: body.push(st(SExpr(ex(EAssign("=", Lower.member(ex(EId(item.sym)), "__meta__"), lowerNow(l -> l.expr(m)))))));
 				}
 			case _:
 		}
-		if (anyInterface) body.blank();
+		if (anyInterface) body.push(st(SBlank));
 		for (item in file.items) {
-			var from = body.pieces.length;
+			var from = body.length;
 			var hotDecl:Null<ClassDecl> = null;
 			var hotObject:Null<Array<Prop>> = null;
 			var hotEnumArgs:Null<Array<Ex>> = null;
@@ -3407,7 +3377,7 @@ class Chunk {
 				case TClassDecl(c) if (fieldsModule(c) != null):
 					moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 				case TClassDecl(c) if (hasClassFlag(c, CInterface)):
-					if (tsOut) body.statement(exp(st(SInterface(item.sym, c))));
+					if (tsOut) body.push(exp(st(SInterface(item.sym, c))));
 					continue;
 				case TClassDecl(c):
 					var d = item.decl;
@@ -3497,8 +3467,8 @@ class Chunk {
 						hotObject = object;
 						var init = ex(EObject(object));
 						if (asConst) init = ex(EAsType(init, "const"));
-						body.statement(exp(st(SVar(VConst, [{name: d.name, init: init}]))));
-						for (p in after) body.statement(st(SExpr(ex(EAssign("=", switch p.key {
+						body.push(exp(st(SVar(VConst, [{name: d.name, init: init}]))));
+						for (p in after) body.push(st(SExpr(ex(EAssign("=", switch p.key {
 							case KField(n, ns): Lower.field(ex(EId(d.name)), n, ns);
 							case KName(n): Lower.member(ex(EId(d.name)), n);
 							case KString(n): ex(EIndex(ex(EId(d.name)), ex(EStr(n))));
@@ -3506,7 +3476,7 @@ class Chunk {
 							case KPrivate(_): throw "assert";
 						}, p.value)))));
 					} else {
-						if (tsOut && staticClash(c)) body.statement(st(SRaw("// @ts-ignore")));
+						if (tsOut && staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
 						hotDecl = {
 							name: d.name,
 							superClass: d.superClass,
@@ -3522,7 +3492,7 @@ class Chunk {
 							superClass: hotDecl.superClass,
 							members: hotConstructor(hotDecl, hotDecl.members)
 						};
-						body.statement(exp(st(SClass(emitted))));
+						body.push(exp(st(SClass(emitted))));
 					}
 					// (Type.getInstanceFields: the variables on the prototype, `null` until an instance has its own, as Genjs has them)
 					if (instanceFields) {
@@ -3531,36 +3501,36 @@ class Chunk {
 								if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !isBacked(f)) ({key: fieldKey(f.cfName, ins(c)), value: ex(ENull)} : Prop)
 						];
 						if (vars.length > 0)
-							body.statement(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")), [ex(EMember(ex(EId(item.sym)), "prototype")), ex(EObject(vars))])))));
+							body.push(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")), [ex(EMember(ex(EId(item.sym)), "prototype")), ex(EObject(vars))])))));
 					}
 					if (resolveClass && !c.clKind.match(KAbstractImpl(_)))
-						body.statement(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
+						body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("classes"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 					expose(body, exposed, c, item);
 				case TEnumDecl(e):
 					hotEnumArgs = enumDecl(body, item, e, names || refs.exists("Type.getEnumName"));
-					if (resolveEnum) body.statement(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
+					if (resolveEnum) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 				case _:
 			}
 			if (hot != null) hotItems.push({
 				file: file,
 				item: item,
-				pieces: body.pieces.slice(from),
+				pieces: body.slice(from),
 				decl: hotDecl,
 				object: hotObject,
 				enumArgs: hotEnumArgs
 			});
-			body.blank();
+			body.push(st(SBlank));
 		}
 		if (after.length > 0 || deferredStatics.length > 0 || exposed.length > 0) {
-			body.statements(after);
-			body.statements(deferredStatics);
-			body.statements(exposed);
-			body.blank();
+			body.push(st(SGroup(after)));
+			body.push(st(SGroup(deferredStatics)));
+			body.push(st(SGroup(exposed)));
+			body.push(st(SBlank));
 		}
 		// (TypeScript: the file's abstracts' types, first)
 		if (tsOut) {
 			var types = abstractTypesOf(file);
-			for (i in 0...types.length) body.pieces.insert(i, POne(types[i]));
+			for (i in 0...types.length) body.insert(i, types[i]);
 		}
 		return body;
 	}
@@ -3678,7 +3648,7 @@ class Chunk {
 	}
 
 	// (hot: the setter of its functions, which a patch sets them by: `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`)
-	function moduleFieldsDecl(body:Doc, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
+	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		var m = fieldsModule(c);
 		if (hot != null) {
 			var n = new Sym(SLocal, "name"), v = new Sym(SLocal, "value");
@@ -3697,12 +3667,12 @@ class Chunk {
 		function expose(f:TClassField, later:Bool)
 			Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
 				var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(moduleField(m, f)))]))));
-				if (later) exposed.push(e) else body.statement(e);
+				if (later) exposed.push(e) else body.push(e);
 			});
 		for (f in c.clStatics) {
 			var fn = item.fns.get(f);
 			if (fn != null) {
-				body.statement(exp(st(SFunction(fn))));
+				body.push(exp(st(SFunction(fn))));
 				expose(f, false);
 				continue;
 			}
@@ -3711,8 +3681,8 @@ class Chunk {
 			var s = moduleField(m, f);
 			s.type = f.cfType;
 			var isFinal = hasClassFieldFlag(f, CfFinal);
-			if (item.inBody.get(f)) body.statement(exp(st(SVar(isFinal ? VConst : VLet, [{name: s, init: v}])))) else {
-				body.statement(exp(st(SVar(VLet, [{name: s, init: null}]))));
+			if (item.inBody.get(f)) body.push(exp(st(SVar(isFinal ? VConst : VLet, [{name: s, init: v}])))) else {
+				body.push(exp(st(SVar(VLet, [{name: s, init: null}]))));
 				deferredStatics.push(st(SExpr(ex(EAssign("=", ex(EId(s)), v)))));
 			}
 			expose(f, true);
@@ -3720,14 +3690,14 @@ class Chunk {
 	}
 
 	// @:expose: a class, its static methods where it is declared, its static variables once they have their values (`later`)
-	function expose(body:Doc, later:Array<St>, c:TClass, item:Item) {
+	function expose(body:Array<St>, later:Array<St>, c:TClass, item:Item) {
 		Genjs.processExpose(c.clMeta, () -> item.path,
-			s -> body.statement(st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(item.sym))]))))));
+			s -> body.push(st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(item.sym))]))))));
 		for (f in c.clStatics)
 			Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName,
 				s -> {
 					var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), Lower.member(tsOut ? ex(EAs(ex(EId(item.sym)))) : ex(EId(item.sym)), f.cfName)]))));
-					if (f.cfKind.match(Method(_))) body.statement(e) else later.push(e);
+					if (f.cfKind.match(Method(_))) body.push(e) else later.push(e);
 				});
 	}
 
@@ -3735,7 +3705,7 @@ class Chunk {
 	// a constructor of arguments a function `new` constructs, the others `null` (the runtime makes their values); in
 	// TypeScript with the enum's declaration and its types (Ts.enumTypes, docs/js.md, Enums); its arguments of `declareEnum`
 	// (hot's)
-	function enumDecl(body:Doc, item:Item, e:TEnum, named:Bool):Array<Ex> {
+	function enumDecl(body:Array<St>, item:Item, e:TEnum, named:Bool):Array<Ex> {
 		var names = [for (n in e.eConstrs.names()) n];
 		names.sort((a, b) -> e.eConstrs.find(a).efIndex - e.eConstrs.find(b).efIndex);
 		// (minified fields: the constructors' keys, the parameters' fields, renamed in the enum's namespaces, FieldNames)
@@ -3765,7 +3735,7 @@ class Chunk {
 			args.push(ex(EArray([for (n in names) ex(EStr(n))])));
 		}
 		if (tsOut) index();
-		body.statement(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, enumIndex))));
+		body.push(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, enumIndex))));
 		return args;
 	}
 }

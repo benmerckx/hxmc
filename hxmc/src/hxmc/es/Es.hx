@@ -216,6 +216,10 @@ enum StDef {
 	SEnum(name:Sym, call:Ex, en:TEnum, index:Sym);
 	SComment(text:String);
 	SRaw(code:String);
+	// a blank line (none in tight output); where a file's printing may be split, to print the parts in parallel
+	SBlank;
+	// statements printed as one run: tight output declares consecutive variables together (`let a=1,b=2;`)
+	SGroup(body:Array<St>);
 }
 
 enum VarKind {
