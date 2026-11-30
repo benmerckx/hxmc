@@ -151,7 +151,10 @@ class Lower {
 		// (a default: `a ??= v`, Haxe's (a null argument takes it too))
 		for (a in f.tfArgs) switch a.defaultValue {
 			case null | {eexpr: TConst(TNull)}:
-			case d: body.push(st(SExpr(ex(EAssign("??=", ex(EId(local(a.variable))), expr(d))))));
+			// (TypeScript: an enum abstract's value by its name, `A.X`, as the argument's type has it; else cast where needed)
+			case d:
+				var v = d.eexpr.match(TConst(_)) && Casts.enumOfValue(a.variable.vType) != null ? expr({eexpr: d.eexpr, etype: a.variable.vType, epos: d.epos}) : as(expr(d), d.etype, a.variable.vType);
+				body.push(st(SExpr(ex(EAssign("??=", ex(EId(local(a.variable))), v)))));
 		}
 		var oldCatch = catchVars;
 		catchVars = [];
