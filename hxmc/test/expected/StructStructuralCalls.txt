@@ -1,0 +1,17 @@
+exit 0
+StructStructuralCalls.hx:100: view size 1x2
+StructStructuralCalls.hx:84: 3x6
+StructStructuralCalls.hx:85: 4x8
+StructStructuralCalls.hx:84: -3x3
+StructStructuralCalls.hx:43: view impl size 1x2
+StructStructuralCalls.hx:90: 30x-30
+StructStructuralCalls.hx:91: 4x30
+StructStructuralCalls.hx:110: view anon size 1x2
+StructStructuralCalls.hx:90: 9x3
+StructStructuralCalls.hx:91: 0.5x2
+StructStructuralCalls.hx:115: view held 5x6
+StructStructuralCalls.hx:43: view impl size 7x8
+StructStructuralCalls.hx:118: 8x-8
+StructStructuralCalls.hx:120: 1.5x0.5
+StructStructuralCalls.hx:123: 4x5
+StructStructuralCalls.hx:125: 3x6

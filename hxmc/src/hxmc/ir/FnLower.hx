@@ -3120,7 +3120,8 @@ class FnLower {
 					case TRef(RClos(s)): s;
 					case _: null;
 				};
-				if (hasStruct(s)) structFail('a struct value passed to or returned by a dynamic method of an interface: not supported');
+				// (a struct among the arguments or the result: the field read, then called, as below)
+				if (hasStruct(s)) return callValue(f, cargs, e);
 				var o = asLocal(value(obj), tyOf(obj));
 				var xs = args(cargs, s.args, null);
 				return coerceRhs(anonCall(cf.cfName, s, ELocal(o), xs), s.ret, rt);
@@ -3202,7 +3203,10 @@ class FnLower {
 					case TRef(RClos(s)): s;
 					case _: null;
 				};
-				if (hasStruct(s)) structFail('a struct value passed to or returned by a function of a structural type: not supported (an interface or a class)');
+				// (a struct among the arguments or the result: the field read, a
+				// closure or the class's bound method, then called; the slow path
+				// boxes what it passes, hx_anon_call_slow_r)
+				if (hasStruct(s)) return callValue(f, cargs, e);
 				var o = asLocal(value(obj), tyOf(obj));
 				var xs = args(cargs, s.args, null);
 				return coerceRhs(anonCall(cf.cfName, s, ELocal(o), xs), s.ret, rt);

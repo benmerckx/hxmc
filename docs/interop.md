@@ -1043,7 +1043,9 @@ s[3].y = 2;                                  // in place
   struct local. Function types that differ only in their structs
   (`(o, CGSize) -> Void`, `(o, NSRange) -> Void`) are signatures of their
   own: a signature's key names its structs after its letters
-  (`Program.sigKey`).
+  (`Program.sigKey`). A structure's function field, or an interface's,
+  takes and returns them too (`d.sizeChanged(o, size)`), a class's
+  method there as well.
 - **Performance**: scalar replacement keeps struct math in registers;
   `acc = acc + d * 0.5` over three-double vectors is three `fadd`s.
 
