@@ -12,6 +12,7 @@ class RootFactsCheck {
 
 	static function main() {
 		A64BranchCheck.run();
+		A64IslandCheck.run();
 		MirCompactCheck.run();
 		var ref = TRef(RAny);
 		var cond = new Local(0, "cond", TI32);

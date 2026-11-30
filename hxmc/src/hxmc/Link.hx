@@ -232,7 +232,8 @@ class Link extends LinkCore {
 			for (s in o.sections)
 				if (isLive(s)) all.push(s);
 		var ro = together([for (s in all) if (s.kind == RoData) s]);
-		var text = [for (s in all) if (s.kind == Text) s];
+		var text = islands([for (s in all) if (s.kind == Text) s]);
+		all = all.concat(islandSections);
 		var tdata = [for (s in all) if (s.kind == Tdata) s];
 		var tbss = [for (s in all) if (s.kind == Tbss) s];
 		var init = [for (s in all) if (s.kind == InitArray) s];

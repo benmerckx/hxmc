@@ -556,7 +556,8 @@ class LinkDyn extends Link {
 			for (s in o.sections)
 				if (o == dynObj || isLive(s)) all.push(s);
 		var ro = [for (s in all) if (s.kind == RoData && o(dynObj, s) == false && !moved.exists(s)) s];
-		var text = [for (s in all) if (s.kind == Text) s];
+		var text = islands([for (s in all) if (s.kind == Text) s]);
+		all = all.concat(islandSections);
 		var tdata = [for (s in all) if (s.kind == Tdata) s];
 		var tbss = [for (s in all) if (s.kind == Tbss) s];
 		var init = [for (s in all) if (s.kind == InitArray) s];

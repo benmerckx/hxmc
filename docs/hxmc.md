@@ -1661,7 +1661,11 @@ formatter 0.19 s (Eval 0.17 s); plans/compiler.md, "Mir macros".
 mbedtls 2.28 and libuv 1.48 (`hxmc/deps/deps.sh`) become `ssl.o` and
 `uv.o`, linked only into programs that use `sys.ssl` or `eval.luv`.
 `LinkCore.hx` is shared by the native linkers: resolution, dead sections,
-GOT and import slots, placement and relocations.
+GOT and import slots, placement and relocations. On arm64, `b` and `bl`
+reach 128 MB either way: code larger than that gets an island of veneers
+(`adrp x16; add x16; br x16`, as ld64 and lld) after each 32 MB span of its
+sections, and a branch that may not reach its target goes through its
+span's island (`LinkCore.islands`). Smaller code gets no islands.
 
 ### Target flags
 

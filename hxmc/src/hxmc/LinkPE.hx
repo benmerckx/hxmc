@@ -211,6 +211,7 @@ class LinkPE extends LinkCore {
 				idx.set(g.secs[i], i);
 			g.secs.sort((a, b) -> a.name < b.name ? -1 : a.name > b.name ? 1 : idx.get(a) - idx.get(b));
 		}
+		groups[0].secs = islands(groups[0].secs);
 		var nsec = groups.length;
 		// (-debug: the DWARF sections after the others)
 		var hasLines = symbols && Lambda.exists(objs, o -> Lambda.exists(o.funcs, r -> r.lines != null));

@@ -310,6 +310,7 @@ class LinkMachO extends LinkCore {
 				}
 			}
 		text.push(stubs);
+		text = islands(text);
 		// (the sections of a bounded name together, between their bounds)
 		if (bounded.keys().hasNext()) {
 			var rest = [for (s in data) if (!bounded.exists(s.name)) s];

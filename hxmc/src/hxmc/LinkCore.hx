@@ -188,6 +188,88 @@ class LinkCore {
 		return pos;
 	}
 
+	// ---- branch islands
+
+	// arm64's b and bl reach 128 MB either way. Code larger than that gets an
+	// island of veneers after each span of its sections (adrp x16, target;
+	// add x16, x16, :lo12:target; br x16: x16 is a scratch register no call
+	// keeps, as ld64 and lld use it), and a branch that may not reach its
+	// target goes through its span's island. Smaller code gets no islands
+	// and is laid out as before.
+	static inline var REACH = 1 << 27;
+	static inline var SPAN = 1 << 25;
+
+	var veneer = new haxe.ds.ObjectMap<Reloc, {island:Section, at:Int}>();
+	var hasVeneers = false;
+	var islandSections:Array<Section> = [];
+
+	// `text` with the islands it needs between its sections
+	function islands(text:Array<Section>):Array<Section> {
+		if (!arm) return text;
+		// (the sections' positions without islands; a target elsewhere, an
+		// import's stub or a symbol the format defines, counts as the end)
+		var offs = new Map<Section, Int>();
+		var pos = 0;
+		for (s in text) {
+			pos = align(pos, s.align);
+			offs.set(s, pos);
+			pos += s.size();
+		}
+		var total = pos;
+		if (total < REACH - SPAN) return text;
+		// (a branch further than REACH - SPAN takes a veneer: the islands
+		// inserted before it shift it by less than SPAN in all)
+		var result = [], island:Section = null, spanEnd = SPAN, added = 0;
+		var at = new haxe.ds.ObjectMap<Symbol, Map<Int, Int>>(); // the island's veneers by target
+		function close() {
+			if (island != null && island.buf.len > 0) {
+				result.push(island);
+				islandSections.push(island);
+				added += island.buf.len + 16;
+			}
+			island = null;
+		}
+		for (s in text) {
+			var o = offs.get(s);
+			// (the island goes before a section that would take it out of reach)
+			if (o + s.size() > spanEnd) {
+				close();
+				spanEnd = o + SPAN;
+			}
+			result.push(s);
+			for (r in s.relocs) {
+				if (r.kind != RA64Call26 && r.kind != RA64Jump26) continue;
+				var t = target(r.sym);
+				if (t != null && t.abs) continue;
+				var T = t != null && t.section != null && offs.exists(t.section) ? offs.get(t.section) + t.offset + r.addend : total;
+				var d = T - (o + r.offset);
+				if (d < REACH - SPAN && d > -(REACH - SPAN)) continue;
+				if (island == null) {
+					island = new Section(s.name + ".hxmc_island", Text, 16);
+					at = new haxe.ds.ObjectMap();
+				}
+				var key = t != null ? t : r.sym;
+				var byAddend = at.get(key);
+				if (byAddend == null) at.set(key, byAddend = new Map());
+				var v = byAddend.get(r.addend);
+				if (v == null) {
+					v = island.buf.len;
+					byAddend.set(r.addend, v);
+					island.relocs.push(new Reloc(v, RA64AdrPage21, r.sym, r.addend));
+					island.relocs.push(new Reloc(v + 4, RA64AddLo12, r.sym, r.addend));
+					island.buf.u32(0x90000010); // adrp x16, target
+					island.buf.u32(0x91000210); // add x16, x16, :lo12:target
+					island.buf.u32(0xD61F0200); // br x16
+				}
+				veneer.set(r, {island: island, at: v});
+				hasVeneers = true;
+			}
+		}
+		close();
+		if (added >= SPAN) throw "hxmc: link: branch islands over " + (SPAN >> 20) + " MB";
+		return result;
+	}
+
 	// the symbols of the laid out code a symbol table names (profilers, debuggers)
 	function codeSymbols(f:Symbol->Void) {
 		for (o in objs)
@@ -246,6 +328,9 @@ class LinkCore {
 					A64Reloc.apply(buf, r.offset, r.kind, tpoff(symAddr(r.sym)) + A, P, r.sym.name);
 				case RA64SecRelHi12 | RA64SecRelLo12A | RA64SecRelLo12L:
 					A64Reloc.apply(buf, r.offset, r.kind, secRel(r.sym) + A, P, r.sym.name);
+				case RA64Call26 | RA64Jump26 if (hasVeneers && veneer.exists(r)):
+					var v = veneer.get(r);
+					A64Reloc.apply(buf, r.offset, r.kind, addr.get(v.island) + v.at, P, r.sym.name);
 				case _:
 					if (!A64Reloc.apply(buf, r.offset, r.kind, symAddr(r.sym) + A, P, r.sym.name))
 						throw "hxmc: link: relocation " + r.kind + " not supported yet";
