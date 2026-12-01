@@ -22,6 +22,8 @@ interface Types {
 
 class Ts implements Types {
 	final ref:ModuleType->Null<String>;
+	// (a structure's property: its accessor methods, as the code reads it)
+	final dts:Dts;
 	// Haxe's `EnumValue`'s name (the runtime's, imported)
 	final enumValue:Void->String;
 	// (the properties JavaScript has as accessors: an interface declares them, not their accessor methods)
@@ -31,27 +33,17 @@ class Ts implements Types {
 
 	public function new(ref, enumValue, ?props) {
 		this.ref = ref;
+		dts = new Dts(ref, true);
 		this.enumValue = enumValue;
 		this.props = props;
 	}
 
-	// (a structure's property: its accessor methods, as the code reads it)
-	function dts(f:Void->String):String {
-		Dts.accessors = true;
-		var s = try f() catch (e:haxe.Exception) {
-			Dts.accessors = false;
-			throw e;
-		}
-		Dts.accessors = false;
-		return s;
-	}
+	public function type(t:T):String return dts.type(t, scope);
 
-	public function type(t:T):String return dts(() -> Dts.type(t, ref, scope));
-
-	public function params(ps:TypeParams):String return dts(() -> Dts.typeParams(ps, ref, scope));
+	public function params(ps:TypeParams):String return dts.typeParams(ps, scope);
 
 	public function signature(t:T):String return switch follow(t) {
-		case TFun(s): dts(() -> "(" + Dts.args(s, ref, scope) + "): " + Dts.type(s.ret, ref, scope));
+		case TFun(s): "(" + dts.args(s, scope) + "): " + dts.type(s.ret, scope);
 		case _: "(...args: any[]): any";
 	}
 
@@ -64,7 +56,7 @@ class Ts implements Types {
 		b.add("interface " + name + params(c.clParams));
 		var supers = [for (i in c.clImplements) {
 			var r = ref(TClassDecl(i.cls));
-			if (r != null) r + Dts.typeArgs(i.params, ref, scope);
+			if (r != null) r + dts.typeArgs(i.params, scope);
 		}];
 		if (supers.length > 0) b.add(" extends " + supers.join(", "));
 		b.add(" {\n");
@@ -145,7 +137,7 @@ class Ts implements Types {
 			} else {
 				var tps = eps.concat([for (p in own) if (!enumNames.contains(p.ttpName)) p]);
 				scope = outer.concat([for (p in tps) p.ttpName]);
-				var s = "(" + dts(() -> Dts.args(sig, ref, scope)) + ") => " + type(ret);
+				var s = "(" + dts.args(sig, scope) + ") => " + type(ret);
 				// (but the enum's a GADT's constructor doesn't name)
 				tps = [for (p in tps) if (new EReg("\\b" + p.ttpName + "\\b", "").match(s)) p];
 				members.push({key: fieldKey(n), text: "new " + params(haxe.ds.Vector.fromArrayCopy(tps)) + s, value: false});

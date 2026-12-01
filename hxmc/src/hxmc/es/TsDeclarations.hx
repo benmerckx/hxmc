@@ -78,6 +78,7 @@ export type EnumValue = Hx.EnumValue;
 			if (item == null || gen.files[item.file].path == null) return null;
 			return "import(" + Printer.quote("./" + gen.files[item.file].path) + ")." + item.sym.name;
 		}
+		var dts = new Dts(ref);
 		var b = new StringBuf();
 		var keys = [for (c => p in globals) {c: c, p: p}];
 		keys.sort((a, b) -> Reflect.compare(a.p, b.p));
@@ -90,10 +91,10 @@ export type EnumValue = Hx.EnumValue;
 		for (k in keys) {
 			var parts = k.p.split("."), n = parts.pop();
 			var skip = (s:String) -> namespaces.exists(k.p + "." + s);
-			if (parts.length == 0) Dts.classDecl(b, k.c, ref, "declare ", n, "", skip);
+			if (parts.length == 0) dts.classDecl(b, k.c, "declare ", n, "", skip);
 			else {
 				b.add("declare namespace " + parts.join(".") + " {\n");
-				Dts.classDecl(b, k.c, ref, "", n, "\t", skip);
+				dts.classDecl(b, k.c, "", n, "\t", skip);
 				b.add("}\n");
 			}
 		}
@@ -150,6 +151,7 @@ export type EnumValue = Hx.EnumValue;
 				"HxTypes." + Generator.dot(a.aPath);
 			case _: null;
 		}
+		var dts = new Dts(ref);
 		var b = new StringBuf();
 		b.add(gen.header());
 		for (e in entries) {
@@ -160,14 +162,14 @@ export type EnumValue = Hx.EnumValue;
 			}
 			var inNs = parts.length > 0, indent = inNs ? "\t" : "", head = inNs ? "" : "declare ";
 			if (inNs) b.add("declare namespace " + parts.join(".") + " {\n");
-			if (e.f == null) Dts.classDecl(b, e.c, ref, head, n, indent, null, gen.props, true);
+			if (e.f == null) dts.classDecl(b, e.c, head, n, indent, null, gen.props, true);
 			else switch [e.f.cfKind, follow(e.f.cfType)] {
 				case [Method(_), TFun(s)]:
 					var scope = [for (p in e.f.cfParams) p.ttpName];
-					b.add(indent + head + "function " + n + Dts.typeParams(e.f.cfParams, ref, scope) + "(" + Dts.args(s, ref, scope) + "): "
-						+ Dts.type(s.ret, ref, scope) + ";\n");
+					b.add(indent + head + "function " + n + dts.typeParams(e.f.cfParams, scope) + "(" + dts.args(s, scope) + "): "
+						+ dts.type(s.ret, scope) + ";\n");
 				case _:
-					b.add(indent + head + (hasClassFieldFlag(e.f, CfFinal) ? "const " : "let ") + n + ": " + Dts.type(e.f.cfType, ref, []) + ";\n");
+					b.add(indent + head + (hasClassFieldFlag(e.f, CfFinal) ? "const " : "let ") + n + ": " + dts.type(e.f.cfType, []) + ";\n");
 			}
 			if (inNs) b.add("}\n");
 		}
@@ -175,7 +177,7 @@ export type EnumValue = Hx.EnumValue;
 		var i = 0, branded = false, types = new StringBuf();
 		while (i < abstracts.length) {
 			var a = abstracts[i++];
-			var d = abstractDecl(a, a.aPath.name, (t, scope) -> Dts.type(t, ref, scope), ps -> Dts.typeParams(ps, ref, [for (p in ps) p.ttpName]), "HxTypes.brand");
+			var d = abstractDecl(a, a.aPath.name, (t, scope) -> dts.type(t, scope), ps -> dts.typeParams(ps, [for (p in ps) p.ttpName]), "HxTypes.brand");
 			if (d.branded) branded = true;
 			var parts = a.aPath.pack.copy();
 			types.add("declare namespace HxTypes" + [for (p in parts) "." + p].join("") + " {\n" + (d.values == null ? "" : "\t" + d.values + "\n") + "\ttype " + a.aPath.name + d.decl + "\n}\n");
