@@ -91,7 +91,7 @@ class Lowering implements Lower.Resolve {
 	}
 
 	public function index():Ex {
-		if (!gen.tsOut) return rt("index");
+		if (gen.ts == null) return rt("index");
 		uses.push(UIndex(file));
 		return ex(ERef(RIndex));
 	}
@@ -132,7 +132,7 @@ class Lowering implements Lower.Resolve {
 		return r;
 	}
 
-	public function splitsInline():Bool return gen.modules;
+	public function splitsInline():Bool return gen.modules != null;
 
 	// (FieldNames.isDyn's memo, the lowering's own)
 	final dyn = new Map<TAbstract, Int>();
@@ -141,9 +141,9 @@ class Lowering implements Lower.Resolve {
 
 	public function declare(s:Sym):Void uses.push(UDeclare(s));
 
-	public function ts():Bool return gen.tsOut;
+	public function ts():Bool return gen.ts != null;
 
-	public function modules():Bool return gen.modules;
+	public function modules():Bool return gen.modules != null;
 
 	public function accessorCall(a:TClassField, args:Int, discarded:Bool) if (gen.propsOn) uses.push(UAccessorCall(a, args, discarded));
 

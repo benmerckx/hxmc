@@ -13,9 +13,10 @@ import hxmc.es.Generator;
 using StringTools;
 
 // -D hxmc.js.hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
-// the declarations as the files assembled them (itemDecl), compared part by part (hotPatch); the classes' constructors
-// ask js.Hot first (classStatement), modules' functions get a setter (moduleFieldsDecl)
-class HotGenerator extends Generator {
+// the declarations as the files assembled them (declared), compared part by part (hotPatch); the classes' constructors
+// ask js.Hot first (classDecl), modules' functions get a setter (moduleFields)
+@:access(hxmc.es.Generator)
+class HotWriter extends ModuleWriter {
 	final hot:Hot;
 	// the files' declarations as they were assembled: what each wrote, its class, object or enum
 	final hotItems:Array<{
@@ -29,14 +30,14 @@ class HotGenerator extends Generator {
 	// the patch's file
 	var hotFile:Null<OutFile> = null;
 
-	public function new(com:Gctx, options:Options) {
-		super(com, options);
-		hot = new Hot(Path.directory(com.file));
+	public function new(gen:Generator) {
+		super(gen);
+		hot = new Hot(Path.directory(gen.com.file));
 	}
 
 	// (the patch's file, before the files' names are settled)
-	override function assembleModules():Array<Array<St>> {
-		var docs = super.assembleModules();
+	override function assemble():Array<Array<St>> {
+		var docs = super.assemble();
 		hotPatch(docs);
 		return docs;
 	}
@@ -44,56 +45,49 @@ class HotGenerator extends Generator {
 	// (-D hxmc.js.hot) `bind`: js.Hot's, which a patch's methods reach (hxmc-es/js/Hot.hx)
 	static final BIND = "function (o, name) {\n\treturn {js.Hot}.bind(o, name);\n}";
 
-	override function runtimeValues():Null<Map<String, String>> return ["bind" => BIND];
+	override function runtimeValues():Map<String, String> return ["bind" => BIND];
 
 	// the files written, the runtime's parts and the patch compared with the program running's; the patch's file, where
 	// it can be one; the record of the build
 	override function writeOutput(dir:String, decls:Array<String>) {
 		super.writeOutput(dir, decls);
-		hot.runtime([for (k in runtime.closure(rtUsed).keys()) k]);
+		hot.runtime([for (k in gen.runtime.closure(gen.rtUsed).keys()) k]);
 		hot.compare(hotFile != null);
 		var patch = hotFile != null && hot.reload == null ? hotFile.path : null;
 		if (patch != null) {
 			sys.FileSystem.createDirectory(Path.join([dir, Hot.DIR]));
 			var b = new StringBuf();
-			b.add(header());
+			b.add(gen.header());
 			b.add(imports(hotFile, patch));
 			b.add("\n");
 			b.add(decls[hotFile.id]);
-			save(Path.join([dir, patch]), b.toString(), hotFile.smap);
+			gen.save(Path.join([dir, patch]), b.toString(), hotFile.smap);
 		}
 		hot.save(patch);
 	}
 
-	override function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
-		var p = super.printer(f, smap, names);
+	override function printer(p:Printer, f:OutFile) {
+		super.printer(p, f);
 		p.hot = true;
-		return p;
 	}
 
-	override function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>,
-			exposed:Array<St>):Null<{decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>}> {
-		var from = body.length;
-		var r = super.itemDecl(body, file, item, after, deferredStatics, exposed);
-		if (r != null) hotItems.push({
+	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>)
+		hotItems.push({
 			file: file,
 			item: item,
-			pieces: body.slice(from),
-			decl: r.decl,
-			object: r.object,
-			enumArgs: r.enumArgs
+			pieces: pieces,
+			decl: decl,
+			object: object,
+			enumArgs: enumArgs
 		});
-		return r;
-	}
 
 	// (its constructor asks js.Hot first; but js.Hot's)
-	override function classStatement(item:Item, cls:ClassDecl):St
-		return super.classStatement(item, item.path == "js.Hot" ? cls : {name: cls.name, superClass: cls.superClass, members: hotConstructor(cls, cls.members)});
+	override function classDecl(item:Item, cls:ClassDecl):ClassDecl
+		return item.path == "js.Hot" ? cls : {name: cls.name, superClass: cls.superClass, members: hotConstructor(cls, cls.members)};
 
-	override function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
+	override function moduleFields(item:Item, c:TClass, deferredStatics:Array<St>) {
 		var setter = moduleSetter(item, c);
 		if (setter != null) deferredStatics.push(setter);
-		super.moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 	}
 
 	// (-D hxmc.js.hot) the build's declarations compared with those of the program running (Hot), part by part: where
@@ -104,26 +98,26 @@ class HotGenerator extends Generator {
 	function hotPatch(docs:Array<Array<St>>) {
 		// (the bindings the files export, by their files)
 		var owner = new Map<Sym, Int>();
-		for (f in files) for (item in f.items) owner.set(item.sym, f.id);
-		for (k => s in moduleFields) {
-			var o = moduleFieldOwner.get(k);
+		for (f in gen.files) for (item in f.items) owner.set(item.sym, f.id);
+		for (k => s in gen.moduleFields) {
+			var o = gen.moduleFieldOwner.get(k);
 			if (o != null) owner.set(s, o.file);
 		}
-		for (a => x in abstractTypes) owner.set(x.sym, x.file);
-		for (r in requires) owner.set(r.sym, -1);
-		for (f in files) if (f.path != null) hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
+		for (a => x in gen.abstractTypes) owner.set(x.sym, x.file);
+		for (r in gen.requires) owner.set(r.sym, -1);
+		for (f in gen.files) if (f.path != null) hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
 		// (in the files while its code is built, which notes what it uses: Generator.use)
-		var patch = new OutFile(files.length, null);
-		files.push(patch);
+		var patch = new OutFile(gen.files.length, null);
+		gen.files.push(patch);
 		var changes:Array<Ex> = [];
 		// (the bindings the patch's code names, the files it is of)
 		var used = new Map<Sym, Bool>();
 		var from = new Map<Int, Bool>();
-		var was = current;
-		current = patch.id;
+		var was = gen.current;
+		gen.current = patch.id;
 		for (h in hotItems) {
 			// (what is printed apart, of the declaration's file, and the bindings it names)
-			var p = printer(h.file);
+			var p = gen.printer(h.file);
 			var names = new Map<Sym, Bool>();
 			p.bind = s -> {
 				names.set(s, true);
@@ -159,15 +153,15 @@ class HotGenerator extends Generator {
 			// (a declaration's, but a module's functions', which the patch names by the module's path)
 			if (h.decl != null || h.object != null || h.enumArgs != null) used.set(h.item.sym, true);
 		}
-		current = was;
+		gen.current = was;
 		if (changes.length == 0 || hot.first) {
-			files.pop();
+			gen.files.pop();
 			return;
 		}
-		current = patch.id;
+		gen.current = patch.id;
 		var code = st(SExpr(ex(ECall(hotStatic("apply"), [ex(EArray(changes))]))));
-		current = was;
-		rtFiles.set(patch.id, true);
+		gen.current = was;
+		gen.rtFiles.set(patch.id, true);
 		patch.path = hot.patchPath();
 		for (s in used.keys()) {
 			var f = owner.get(s);
@@ -177,7 +171,7 @@ class HotGenerator extends Generator {
 		}
 		patch.deps.sort(Reflect.compare);
 		// (its locals' names: those of the files its code is of)
-		for (f in from.keys()) for (n in localsOf(f).keys()) localsOf(patch.id).set(n, true);
+		for (f in from.keys()) for (n in gen.localsOf(f).keys()) gen.localsOf(patch.id).set(n, true);
 		docs.push([code]);
 		hotFile = patch;
 	}
@@ -201,8 +195,8 @@ class HotGenerator extends Generator {
 	// (hot) js.Hot, which the program has with -D hxmc.js.hot (Generator.install), and its function `name`, used by the file being
 	// assembled
 	function hotStatic(name:String):Ex {
-		var c = byPath.get("js.Hot").cls;
-		return Lower.field(type(TClassDecl(c), c.clPos), name, Generator.sns(c));
+		var c = gen.byPath.get("js.Hot").cls;
+		return Lower.field(gen.type(TClassDecl(c), c.clPos), name, Generator.sns(c));
 	}
 
 	// (hot) a member's key as a part's name has it
@@ -261,7 +255,7 @@ class HotGenerator extends Generator {
 		parts.set("ctor", Hot.hash(ctorText.toString()));
 		// (the variables, as Haxe has them: their values are set in the constructor)
 		var vars = new Map<String, TClassField>();
-		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) {
+		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !gen.accessors.isBacked(f)) {
 			parts.set("f:" + f.cfName, "");
 			vars.set("f:" + f.cfName, f);
 		}
@@ -409,7 +403,7 @@ class HotGenerator extends Generator {
 	}
 
 	// (hot) a module's functions' change (`fn:`), its variables' names (`v:`): those added or removed change what it
-	// exports (Hot.compare); the functions changed set by the setter the module registered (moduleFieldsDecl)
+	// exports (Hot.compare); the functions changed set by the setter the module registered (moduleFields)
 	function hotFunctions(item:Item, c:TClass, p:Printer, print:(() -> String) -> {text:String, names:Map<Sym, Bool>},
 			take:{names:Map<Sym, Bool>}->Void, path:String):Null<Ex> {
 		var parts = new Map<String, String>();

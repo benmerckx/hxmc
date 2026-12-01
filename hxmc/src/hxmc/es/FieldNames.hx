@@ -178,7 +178,7 @@ class FieldNames implements FieldSink {
 					// (a namespace's: `name_<ns>`)
 					s = k + "_" + (ns < 0 ? "" : Std.string(ns));
 					while (kept.exists(s) || uses.exists(s)) s += "_";
-				} else do s = Generator.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
+				} else do s = Bundler.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
 				into.set(k, s);
 			}
 		}

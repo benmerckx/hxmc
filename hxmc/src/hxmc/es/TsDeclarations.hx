@@ -117,8 +117,8 @@ export type EnumValue = Hx.EnumValue;
 		names.sort(Reflect.compare);
 		if (names.length > 0) b.add("interface Window {\n" + [for (n in names) "\t" + n + ": any;\n"].join("") + "}\n");
 		// (what the included files and externs' `__init__`s declare at their top level: made global)
-		var raw = gen.includeGlobals();
-		for (c in gen.externInits) for (n in gen.rawGlobals(gen.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
+		var raw = gen.modules.includeGlobals();
+		for (c in gen.externInits) for (n in gen.modules.rawGlobals(gen.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
 		raw.sort(Reflect.compare);
 		for (n in raw) b.add("declare var " + n + ": any;\n");
 		sys.io.File.saveContent(Path.join([dir, "_externs.d.ts"]), b.toString());
@@ -192,7 +192,7 @@ export type EnumValue = Hx.EnumValue;
 	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
 	public function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = new Ts(t -> gen.typeRef(file, file.names, t), () -> gen.enumValueRef(file.names), gen.props);
+		var ts = new Ts(t -> gen.ts.typeRef(file, file.names, t), () -> gen.ts.enumValueRef(file.names), gen.props);
 		var branded = false;
 		for (a => x in gen.abstractTypes) if (x.file == file.id) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
