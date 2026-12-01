@@ -48,6 +48,10 @@ class Gc {
 	static var zchunk:Int; // RT_ZCHUNK_KB
 	static var minorSize:Int;
 	static var minorFixed:Bool;
+	// the size the program asks for (setMinorKb; 0: none), and the one it
+	// had before, given back when it stops asking
+	static var minorAsked:Int;
+	static var minorBefore:Int;
 	// the old space: chunks of CHUNK bytes and the regions of large objects,
 	// listed as (start, used end, size), the size's low bit set for a large
 	// object's region (LARGE_FLAG: its object at its start, alone)
@@ -1373,7 +1377,14 @@ class Gc {
 		if (!full) {
 			youngBytes += used;
 			promotedBytes += copiedBytes - before;
-			if (!minorFixed && !pressed) adaptNursery((copiedBytes - before).toInt(), used.toInt());
+			if (!minorFixed && !pressed && minorAsked == 0 && minorBefore == 0) adaptNursery((copiedBytes - before).toInt(), used.toInt());
+		}
+		// (the program's size, after a major collection too: the nursery is
+		// empty; not before a compaction, which works around the nursery as it is)
+		if (!pressed && !compactNow && minorAsked > 0 && minorAsked != minorSize) resizeNursery(minorAsked);
+		if (minorAsked == 0 && minorBefore > 0 && !compactNow) {
+			if (!pressed && minorBefore != minorSize) resizeNursery(minorBefore);
+			minorBefore = 0;
 		}
 		if (pressed && !minorFixed) {
 			growthOff = true;
@@ -1518,6 +1529,22 @@ class Gc {
 
 	@:hxmc.collects public static function collect(full:Bool):Void
 		collectFor(full, 0);
+
+	// The nursery's size from the next collection on, while the program asks
+	// for it (0: no more, the size it had before from the next collection),
+	// as the native Gc.setMinorKb (hxmc.NativeGc.setMinorKb works on both):
+	// 16 KB to MINOR_MAX; RT_MINOR_KB wins
+	@:hxmc.unsafe public static function setMinorKb(kb:Int):Void {
+		if (minorFixed) return;
+		if (kb <= 0) {
+			minorAsked = 0;
+			return;
+		}
+		if (minorBefore == 0) minorBefore = minorSize;
+		var b = kb > MINOR_MAX >> 10 ? MINOR_MAX : kb << 10;
+		if (b < 16384) b = 16384;
+		minorAsked = (b + 0xFFFF) & ~0xFFFF;
+	}
 
 	// The old space's limit while no major collection has run (RT_OLD_MB, 32
 	// MB by default, which wins over this), as the native Gc.setOldLimit

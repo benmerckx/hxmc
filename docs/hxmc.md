@@ -423,6 +423,18 @@ unless free memory holds the copy: [WebAssembly](#memory)).
   `RT_MINOR_KB` fixes it, at 16 KB at least: generated code stores into
   objects allocated since the last GC point without a barrier, and
   allocation folding makes objects of up to 4 KB, so these must be young.
+  A program sets it itself with `hxmc.NativeGc.setMinorKb(kb)` (`hxmc.rt.Gc`,
+  or `hxmc.rt.wasm.Gc` on wasm32) from the next collection on, until it
+  calls `setMinorKb(0)`; then the size follows what survives again from the
+  next collection, and the pages above it go back to the system. 16 KB to
+  256 MB (32 MB on wasm32); `RT_MINOR_KB` wins. It is for a phase that
+  builds much that lives a while: helder loading the HTML Standard (663 MB
+  live) with 256 MB made 9 collections rather than 77 and one major
+  collection rather than two, 240 ms paused rather than 393, the longest
+  pause 40 ms rather than 140; the price is the nursery's pages and the
+  garbage the skipped major collection would have freed until the next one
+  (RSS 1358 MB rather than 881 at the end of the load, 784 rather than 792
+  after a full collection).
 - **TLABs**: each thread takes at most 64 KB at a time (`RT_TLAB_KB`), in
   fresh pages up to a 2 MB boundary.
 - **Zeroing** is in bulk: a TLAB is zeroed as it is taken (`hxmc_zero` in

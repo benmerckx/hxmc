@@ -117,6 +117,10 @@ class Gc {
 	static var tlabSize:I64; // with several threads (RT_TLAB_KB; default a 16th of the nursery, at most TLAB_MAX)
 	static var zchunk:I64; // RT_ZCHUNK_KB
 	static var minorFixed:Bool; // RT_MINOR_KB sets the nursery size
+	// the size the program asks for (setMinorKb; 0: none), and whether it
+	// stopped asking since the last collection
+	static var minorAsked:I64;
+	static var minorBack:Bool;
 	// the threads that took a TLAB in this cycle (a thread counts once per
 	// epoch, which each collection advances), the count the size follows,
 	// and the collections since a cycle had as many
@@ -2216,9 +2220,7 @@ class Gc {
 	// (the policy: the nursery's next size, a kernel over its statics)
 	@:hxmc.kernel static function nurseryFor(promoted:I64, used:I64, threads:Int):I64 {
 		adaptThreads(threads);
-		var floor:I64 = (MINOR_MIN : I64) * mutators;
 		var ceiling:I64 = (MINOR_CAP : I64) * mutators;
-		if (floor > (FLOOR_MAX : I64)) floor = FLOOR_MAX;
 		if (ceiling > (MINOR_MAX : I64)) ceiling = MINOR_MAX;
 		if (promoted * 16 > used) {
 			lowFor = 0;
@@ -2230,7 +2232,16 @@ class Gc {
 			}
 		} else
 			lowFor = 0;
-		return promotionSize < floor ? floor : promotionSize > ceiling ? ceiling : promotionSize;
+		return nurseryBounded(promotionSize);
+	}
+
+	// (size within the floor and the ceiling of the threads that allocate)
+	@:hxmc.kernel static function nurseryBounded(size:I64):I64 {
+		var floor:I64 = (MINOR_MIN : I64) * mutators;
+		var ceiling:I64 = (MINOR_CAP : I64) * mutators;
+		if (floor > (FLOOR_MAX : I64)) floor = FLOOR_MAX;
+		if (ceiling > (MINOR_MAX : I64)) ceiling = MINOR_MAX;
+		return size < floor ? floor : size > ceiling ? ceiling : size;
 	}
 
 	// the threads that allocated in the cycle that ended: more at once, fewer
@@ -2385,11 +2396,18 @@ class Gc {
 			if (majors == m0) {
 				youngBytes += used;
 				promotedBytes += oldPtr.diff(before);
-				if (!minorFixed) adaptNursery(oldPtr.diff(before), used, allocating);
+				if (!minorFixed && minorAsked == 0) adaptNursery(oldPtr.diff(before), used, allocating);
 				#if hxmc.gc_prefault
 				if (pfState >= 0) prefaultAhead(oldPtr.diff(before));
 				#end
 			}
+		}
+		// (the program's size, after a major collection too: the nursery is empty)
+		if (minorAsked > 0 && minorAsked != minorSize) resizeNursery(minorAsked);
+		if (minorBack) {
+			minorBack = false;
+			var back = nurseryBounded(promotionSize);
+			if (minorAsked == 0 && back != minorSize) resizeNursery(back);
 		}
 		allocating = 0;
 		epoch++;
@@ -3058,6 +3076,29 @@ class Gc {
 			oldEnd = e;
 			dumpOld(oldEnd);
 		}
+	}
+
+	// The nursery's size from the next collection on, while the program asks
+	// for it (0: no more; the size follows what survives again from the next
+	// collection, its pages above that back to the system). A program about
+	// to build much that lives a while (a long document's tree, cascade and
+	// layout) asks for a larger one: fewer minor collections promote what is
+	// still being built, and the old space fills more slowly (the HTML
+	// Standard loaded with 256 MB: 9 collections rather than 77, one major
+	// one rather than two). 16 KB to 256 MB (MINOR_MAX, the nursery's
+	// reservation); RT_MINOR_KB wins.
+	@:hxmc.noGc public static function setMinorKb(kb:Int):Void {
+		if (minorFixed) return;
+		if (kb <= 0) {
+			if (minorAsked > 0) minorBack = true;
+			minorAsked = 0;
+			return;
+		}
+		var b:I64 = (kb : I64) << 10;
+		if (b < 16384) b = 16384;
+		if (b > (MINOR_MAX : I64)) b = MINOR_MAX;
+		// (whole 64 KB: resizeNursery releases the pages above it)
+		minorAsked = (b + 0xFFFF) - ((b + 0xFFFF) & 0xFFFF);
 	}
 
 	// ---- hxmc.NativeGc's measurements (the port's server/memory, in place
