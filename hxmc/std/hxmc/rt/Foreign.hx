@@ -291,6 +291,7 @@ class Foreign {
 		Os.lock(lock);
 		var p = i >= 0 && i < npeers ? Mem.getPtr(peers, PEER_BYTES * i) : Ptr.nil();
 		Os.unlock(lock);
+		GcCore.shade(p);
 		return Mem.obj(p);
 	}
 
@@ -676,7 +677,10 @@ class Foreign {
 		Os.lock(lock);
 		var found = boxFind(k, key, ref);
 		Os.unlock(lock);
-		if (!found.isNull()) return Mem.obj(found);
+		if (!found.isNull()) {
+			GcCore.shade(found);
+			return Mem.obj(found);
+		}
 		var held = Ind.call1(hook(k, K_RETAIN), ref);
 		var maker = me();
 		var o = Gc.nativeNewBox(held, inStop(k) ? hook(k, K_RELEASE) : Ptr.ofI64((k : I64)), maker, boxTag(k));

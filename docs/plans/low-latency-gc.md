@@ -272,37 +272,44 @@ Each step tested with the GC cases (`Corpus` on the GC and thread cases,
 on helder's HTML Standard (the perf lane: longest pause, total pause, RSS,
 load time) and on hxmc's self-build (wall and CPU time, both modes).
 
-1. **The mode and the barrier, nothing else**: `-D hxmc.gc=low-latency`,
-   `rt_marking` always 0, the barrier's test emitted. Measures the
-   barrier's fast-path cost on the self-build.
-2. **The size-class old space, stop-the-world mark and lazy sweep**:
-   promotion into pages, the bitmap, a major collection that marks from
-   the roots with the world stopped and sweeps lazily afterwards. Not
-   faster than copying yet (marking 700 MB is about as long as copying it,
-   minus the copy's writes), but the heap no longer moves, finalisers,
-   weak slots and handles work against marks, and `RT_VERIFY` checks the
-   free lists and the bitmap. The pause loses the sweep (now lazy) and
-   the to-space's faults.
-3. **Incremental marking**: the deletion barrier's slow path, the mark
-   buffers, slices after minor collections paced by promotion, the root
-   scan at a cycle's start, the end-of-mark stop. **The first useful
-   step, and the first PR**: helder's longest pause on the HTML Standard
-   should drop from a major's 100 to 300 ms to a slice's few ms plus the
-   cycle's start and end stops (roots and tables), with the total work
-   about the same.
-4. **`majorSlice` and helder's idle slices**: the API, `GcStats`' cycle
-   figures, helder calling it between frames.
-5. **`compact()`** and fragmentation in `GcStats`.
+Done (the mode as built: [hxmc.md](../hxmc.md#the-collector), "Low
+latency"):
+
+1. **The mode and the barrier.** 10% more code, 1 to 4% more time on
+   the self-build with the barrier's test never taken.
+2. **A non-moving old space, marked in one pause.** Built otherwise than
+   above: not size classes but pages of 32 KB taken as spans, into which a
+   minor collection still bump-allocates (its copies contiguous, as its
+   scans need, so the minor collection and its parallel copy are
+   unchanged), large objects on pages of their own; a page is freed
+   when nothing marked is in it, and a live page keeps its dead objects
+   (no free lists yet). Marking 720 MB took ~100 ms where copying it
+   took ~300 ms: helder's longest pause 179 -> 82 ms already.
+3. **Incremental marking and `majorSlice`.** Slices after minor
+   collections (twice what each promoted, 5 ms at most, a debt carried),
+   the barrier's buffer, allocation black, the end's stop (finalisers,
+   weak slots, handles, the page sweep), `RT_VERIFY`'s check of the
+   marks; `NativeGc.majorSlice`, which helder's idle hook calls instead
+   of `collect(true)` with the mode (a change to helder's
+   `App.collectIdle`, not in this repository). helder's longest pause
+   181-199 -> 24 ms, the interactions' pauses 400-422 -> 43-49 ms.
+
+Left:
+
+4. **Free space in live pages reused** (free lists per size class built
+   by the sweep, as above, or Immix's lines), and the sweep incremental:
+   peak RSS is 10 to 17% over the copying collector's.
+5. **`compact()`** and fragmentation in `GcStats`; the cycle's figures in
+   `GcStats`.
 6. **Parallel slices** (the helpers marking), then **concurrent marking**.
-7. **wasm32.**
+7. **wasm32**, and Windows run (built for, not run).
 
 ## Open questions
 
-- Promotion's cost into size-class pages against a bump PLAB: the
-  self-build's minors in low-latency mode will show it; if large, minor
-  collections could still bump-allocate into a "promotion page" per class
-  and thread (a page per class, not a PLAB per thread), as OCaml 5's
-  per-domain pools do.
+- Pacing: a slice's budget against the cap. The self-build promotes
+  ~9 MB a minor collection; its cycle falls behind a 5 ms cap and
+  finishes in longer slices (21 ms the longest), where helder's stay
+  within it.
 - Whether the release store and the barrier's flag test fold into one
   sequence on arm64 (`stlr` has no addressing modes: the slot's address is
   computed first either way).

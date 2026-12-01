@@ -34,5 +34,6 @@ class GcPaths {
 
 	// the deletion barrier's slow path, while marking (-D hxmc.gc=low-latency):
 	// the value a store overwrote, shaded
-	@:hxmc.export("hxmc_mark_slow") @:hxmc.unsafe static function markSlow(prev:Ptr):Void {}
+	@:hxmc.export("hxmc_mark_slow") @:hxmc.unsafe static function markSlow(prev:Ptr):Void
+		Mark.keep(prev);
 }

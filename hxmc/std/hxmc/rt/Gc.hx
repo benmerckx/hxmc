@@ -156,6 +156,7 @@ class Gc {
 	// or the region (regionBytes)
 	static var growth:Int;
 	static var growthMult:Int;
+	static var limitFloor:I64; // RT_OLD_FLOOR_MB (64): the least limit after a major collection (tests: collections more often)
 	static var prevLive:I64; // what the previous major collection left live
 	static var ramBytes:I64; // physical memory (Linux; 0: unknown)
 	static var oldStart:Ptr;
@@ -310,6 +311,7 @@ class Gc {
 		lockLeaf(weakLock);
 		var p = i > 0 && i < nweak && Mem.getI32(weakSlots, 8 * i) & 1 == 0 ? Mem.getPtr(weakSlots, 8 * i) : Ptr.nil();
 		unlockLeaf(weakLock);
+		shade(p);
 		return Mem.obj(p);
 	}
 
@@ -2098,7 +2100,7 @@ class Gc {
 			limit += room < most ? room : most;
 		}
 		prevLive = live;
-		if (limit < ((64 << 20) : I64)) limit = 64 << 20;
+		if (limit < limitFloor) limit = limitFloor;
 		if (ramBytes > 0 && limit > ramBytes / 2) limit = ramBytes / 2;
 		// (room for what is live and the allocation it collected for, whatever
 		// the growth: RT_OLD_GROWTH below 100 left a large object no room, and
@@ -2425,9 +2427,9 @@ class Gc {
 				#if hxmc.gc_prefault
 				if (pfState >= 0) prefaultAhead(promoted);
 				#end
-				if (low() && Mark.wantMajor()) {
+				if (low()) {
 					var t0 = stats ? Os.now() : 0.0;
-					Mark.major(0, true);
+					Mark.afterMinor();
 					if (stats) majorSecs += Os.now() - t0;
 				}
 			}
@@ -2666,7 +2668,10 @@ class Gc {
 	// entries for one object
 	@:hxmc.unsafe static function rememberObj(obj:Ptr) {
 		var m = Threads.self;
-		var h = (obj.toI64() >> 4).toInt() & 255;
+		// (the page's bits too: the low-latency collector gives a large object
+		// pages of its own, so large objects share their low bits)
+		var x = obj.toI64();
+		var h = ((x >> 4) ^ (x >> 15)).toInt() & 255;
 		if (Mem.getPtr(m.value.recent, 8 * h) == obj) return;
 		Mem.setPtr(m.value.recent, 8 * h, obj);
 		if (m.value.robjsLen == m.value.robjsCap) {
@@ -2727,6 +2732,43 @@ class Gc {
 	@:hxmc.collects public static function collect(full:Bool):Void {
 		collectFor(full, 0);
 		if (Foreign.ndeferred != 0) Foreign.runDeferred();
+	}
+
+	// -D hxmc.gc=low-latency: up to budgetUs microseconds of the major
+	// collection's marking, with the world stopped (a program's idle time
+	// between frames, as OCaml's Gc.major_slice); one is started first (with
+	// a minor collection) if none is on and the old space holds half again
+	// what the last one left live, or half its limit. 1 while a major
+	// collection is on, 0 when none is (the copying collector: always 0)
+	@:hxmc.collects public static function majorSlice(budgetUs:Int):Int {
+		if (!low()) return 0;
+		if (!Mark.cycle) {
+			if (!Mark.idleStart()) return 0;
+			Mark.startNow = true;
+			collectFor(false, 0);
+			Mark.startNow = false;
+			if (!Mark.cycle) return 0;
+		}
+		return sliceNow(budgetUs) ? 1 : 0;
+	}
+
+	@:hxmc.unsafe static function sliceNow(budgetUs:Int):Bool {
+		var s0 = Os.now();
+		if (Foreign.preStop && Foreign.npeers > 0) Foreign.beforeStop();
+		if (!Threads.worldStop()) return Mark.cycle;
+		var p0 = Os.now();
+		var m0 = majors;
+		var on = Mark.timedSlice(budgetUs / 1e6);
+		var end = Os.now();
+		var pause = end - s0;
+		record(s0, p0, end, majors != m0);
+		lastPause = pause;
+		totalPause += pause;
+		if (pause > maxPause) maxPause = pause;
+		if (stats) majorSecs += end - p0;
+		Threads.worldResume();
+		if (Foreign.nwakes > 0) Foreign.wakeQueued();
+		return on;
 	}
 
 	// the queued finalisers (an exception escapes, as from OCaml's Gc.full_major)
@@ -2886,6 +2928,7 @@ class Gc {
 		oldPtr = region0;
 		oldEnd = oldStart.addL((Os.envInt("RT_OLD_MB", 256) : I64) << 20); // fewer major collections early on
 		growth = Os.envInt("RT_OLD_GROWTH", 300);
+		limitFloor = (Os.envInt("RT_OLD_FLOOR_MB", 64) : I64) << 20;
 		growthMult = 1;
 		prevLive = 0;
 		survival = 1024;

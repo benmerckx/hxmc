@@ -1509,6 +1509,7 @@ class Dyn {
 		var i = overflowFind(o, fid(name));
 		if (i < 0) return false;
 		var n = nslots(Mem.getRef(Mem.addr(o), 0));
+		GcCore.shade(Mem.getPtr(Mem.addr(o), 0));
 		if (n <= 2) {
 			Mem.setRef(Mem.addr(o), 0, null);
 			return true;
