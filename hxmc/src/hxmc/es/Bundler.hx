@@ -4,7 +4,6 @@ import haxe.io.Path;
 import core.TType;
 import core.TFunctions.*;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Options;
 import hxmc.es.Generator;
 
@@ -22,6 +21,17 @@ using StringTools;
 class Bundler {
 	final gen:Generator;
 	public final options:Bundling;
+
+	// a split's name as a file's: letters, digits, `-` and `_`, the rest `_`
+	public static function fileName(name:String):String {
+		var b = new StringBuf();
+		for (i in 0...name.length) {
+			var c = StringTools.fastCodeAt(name, i);
+			b.addChar(if ((c >= "a".code && c <= "z".code) || (c >= "A".code && c <= "Z".code) || (c >= "0".code && c <= "9".code) || c == "-".code || c == "_".code) c else "_".code);
+		}
+		var s = b.toString();
+		return s == "" ? "split" : s;
+	}
 
 	public function new(gen:Generator, options:Bundling) {
 		this.gen = gen;
@@ -77,7 +87,7 @@ class Bundler {
 			var saved:Array<Array<String>> = [for (_ in splitFiles) null];
 			gen.timed("splits", () -> gen.parallel([for (i in 0...splitFiles.length) i], i -> {
 				var f = splitFiles[i], r = gen.finish(codes[i], f.smap);
-				f.file = Generator.fileName(f.chunk.name) + "_" + haxe.crypto.Md5.encode(r.code).substr(0, options.hashLength) + suffix;
+				f.file = fileName(f.chunk.name) + "_" + haxe.crypto.Md5.encode(r.code).substr(0, options.hashLength) + suffix;
 				var w = [f.file];
 				gen.saveFinished(Path.join([dir, f.file]), r, w);
 				saved[i] = w;

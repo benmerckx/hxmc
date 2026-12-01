@@ -3,7 +3,6 @@ package hxmc.es;
 import core.TType;
 import generators.Gctx;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -58,7 +57,7 @@ class Accessors {
 
 	// a static's member (its value in the class's body): of a property with storage, the #private field
 	public function staticMember(c:TClass, f:TClassField, v:Null<Ex>):Member
-		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : Generator.prot(f, Generator.readonly(f, MField(Generator.fieldKey(f.cfName, Generator.sns(c)), v, true, f.cfType)));
+		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), v, true, f.cfType)));
 
 	// a class's members, its accessors of properties that change as JS accessors: the accessor itself, or (its family keeps
 	// them as methods) the method and, after the class's first accessor of the family, the JS accessors that call it, or
@@ -83,11 +82,11 @@ class Accessors {
 				case MMethod(_, fn, isStatic, MkMethod) if (!fam.keeps(getter)):
 					// (TypeScript: a setter returns nothing)
 					var f = getter || gen.ts == null ? fn : withBody(fn, voidReturns(fn.body));
-					out.push(Generator.prot(fam.property, MMethod(Generator.fieldKey(fam.property.cfName, isStatic ? Generator.sns(c) : Generator.ins(c)), f, isStatic, getter ? MkGet : MkSet)));
+					out.push(prot(fam.property, MMethod(fieldKey(fam.property.cfName, isStatic ? sns(c) : ins(c)), f, isStatic, getter ? MkGet : MkSet)));
 				case m:
 					out.push(m);
 			}
-			if (firstAccessor(item, cf, fam)) for (m in jsAccessors(c, fam)) out.push(Generator.prot(fam.property, m));
+			if (firstAccessor(item, cf, fam)) for (m in jsAccessors(c, fam)) out.push(prot(fam.property, m));
 		}
 		return out;
 	}
@@ -167,7 +166,7 @@ class Accessors {
 		}];
 		var out:Array<Member> = [];
 		if (!Lambda.exists(halves, h -> h.own != null && (!fam.keeps(h.getter) || !h.inherited))) return out;
-		var ns = isStatic ? Generator.sns(c) : Generator.ins(c), name = fam.property.cfName;
+		var ns = isStatic ? sns(c) : ins(c), name = fam.property.cfName;
 		for (h in halves) {
 			if (h.own != null && !fam.keeps(h.getter)) continue;
 			if (h.own == null && !h.inherited) continue;
@@ -179,7 +178,7 @@ class Accessors {
 				[st(SReturn(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [])) : Lower.field(on, name, ns)))]
 			else
 				[st(SExpr(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [ex(EId(v))])) : ex(EAssign("=", Lower.field(on, name, ns), ex(EId(v))))))];
-			out.push(MMethod(Generator.fieldKey(name, ns), {params: h.getter ? [] : [v], rest: false, arrow: false, body: body, ret: h.getter ? fam.property.cfType : null}, isStatic, h.getter ? MkGet : MkSet));
+			out.push(MMethod(fieldKey(name, ns), {params: h.getter ? [] : [v], rest: false, arrow: false, body: body, ret: h.getter ? fam.property.cfType : null}, isStatic, h.getter ? MkGet : MkSet));
 		}
 		return out;
 	}

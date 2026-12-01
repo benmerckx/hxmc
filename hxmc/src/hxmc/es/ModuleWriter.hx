@@ -5,7 +5,6 @@ import core.Globals;
 import core.TType;
 import core.TFunctions.*;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -41,7 +40,7 @@ class ModuleWriter {
 
 	// the file of a Haxe module
 	public function moduleFile(p:GlobalTypePath):Int {
-		var k = Generator.dot(p);
+		var k = dot(p);
 		var i = moduleFiles.get(k);
 		if (i == null) {
 			if (p.pack.concat([p.name + gen.ext]).join("/") == gen.files[0].path) {
@@ -227,8 +226,8 @@ class ModuleWriter {
 		return [
 			MField(KPrivate(n), null, true, f.cfType),
 			MField(KPrivate(n + "_ready"), ex(EBool(false)), true, null),
-			MMethod(Generator.fieldKey(f.cfName, switch item.t {
-				case TClassDecl(c): Generator.sns(c);
+			MMethod(fieldKey(f.cfName, switch item.t {
+				case TClassDecl(c): sns(c);
 				case _: NGlobal;
 			}), {
 				params: [],
@@ -239,8 +238,8 @@ class ModuleWriter {
 					st(SReturn(value))
 				]
 			}, true, MkGet),
-			MMethod(Generator.fieldKey(f.cfName, switch item.t {
-				case TClassDecl(c): Generator.sns(c);
+			MMethod(fieldKey(f.cfName, switch item.t {
+				case TClassDecl(c): sns(c);
 				case _: NGlobal;
 			}), {
 				params: [param],
@@ -262,7 +261,7 @@ class ModuleWriter {
 	function collectAbstracts() {
 		for (t in gen.com.types) switch t {
 			case TAbstractDecl(a) if (Casts.branded(a)):
-				var item = a.aImpl == null ? null : gen.byPath.get(Generator.dot(a.aImpl.clPath));
+				var item = a.aImpl == null ? null : gen.byPath.get(dot(a.aImpl.clPath));
 				// (an enum abstract of no implementation, its functions inline: its values' object, of its type's name)
 				var values = Casts.enumValues(a) != null;
 				if (item != null) gen.abstractTypes.set(a, {sym: item.sym, file: item.file}) else if (gen.ts != null || values) {

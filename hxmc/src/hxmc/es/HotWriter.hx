@@ -7,7 +7,6 @@ import core.TFunctions.*;
 import core.Error;
 import generators.Gctx;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -138,7 +137,7 @@ class HotWriter extends ModuleWriter {
 				else if (h.object != null) hotObject(h.object, p, print, take, path, self)
 				else if (h.enumArgs != null) hotEnum(h.enumArgs, p, print, take, path, self)
 				else switch h.item.t {
-					case TClassDecl(c) if (Generator.fieldsModule(c) != null): hotFunctions(h.item, c, p, print, take, path);
+					case TClassDecl(c) if (fieldsModule(c) != null): hotFunctions(h.item, c, p, print, take, path);
 					case _:
 						// (anything else: as it is printed)
 						var code = print(() -> {
@@ -196,7 +195,7 @@ class HotWriter extends ModuleWriter {
 	// assembled
 	function hotStatic(name:String):Ex {
 		var c = gen.byPath.get("js.Hot").cls;
-		return Lower.field(gen.type(TClassDecl(c), c.clPos), name, Generator.sns(c));
+		return Lower.field(gen.type(TClassDecl(c), c.clPos), name, sns(c));
 	}
 
 	// (hot) a member's key as a part's name has it
@@ -228,7 +227,7 @@ class HotWriter extends ModuleWriter {
 		var ctorText = new StringBuf();
 		inline function one(m:Member) return print(() -> p.classDecl({name: d.name, superClass: null, members: [m]}));
 		// (a private member's TypeScript `protected`, `readonly`: not JavaScript's, the member as it is)
-		for (m in d.members.map(Generator.bare)) switch m {
+		for (m in d.members.map(bare)) switch m {
 			case MMethod(_, _, _, MkConstructor):
 				var x = one(m);
 				ctor.push({m: m, names: x.names});
@@ -320,7 +319,7 @@ class HotWriter extends ModuleWriter {
 					var x = print(() -> p.expr(v, 0));
 					if (!Lambda.exists([for (s in x.names.keys()) s], s -> s.kind.match(SLocal))) {
 						take(x);
-						fields.push({key: Generator.fieldKey(f.cfName, Generator.ins(c)), value: ex(EFn({params: [], rest: false, arrow: false, body: [st(SReturn(v))]}))});
+						fields.push({key: fieldKey(f.cfName, ins(c)), value: ex(EFn({params: [], rest: false, arrow: false, body: [st(SReturn(v))]}))});
 					}
 					break;
 				case _:

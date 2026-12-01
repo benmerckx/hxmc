@@ -60,9 +60,9 @@ class Printer {
 
 	// (the end of an identifier at i, of identifiers joined by `.`, of `(...)` at i; -1: none)
 	static function ident(s:String, i:Int):Int {
-		if (i >= s.length || !EsTools.identStart(StringTools.fastCodeAt(s, i))) return -1;
+		if (i >= s.length || !identStart(StringTools.fastCodeAt(s, i))) return -1;
 		i++;
-		while (i < s.length && EsTools.identPart(StringTools.fastCodeAt(s, i))) i++;
+		while (i < s.length && identPart(StringTools.fastCodeAt(s, i))) i++;
 		return i;
 	}
 
@@ -505,7 +505,7 @@ class Printer {
 	// e where an expression of at least precedence `min` may stand
 	public function expr(e:Ex, min:Int):String return paren(e, min);
 
-	static inline function word(c:String):Bool return c.length == 1 && EsTools.identPart(StringTools.fastCodeAt(c, 0));
+	static inline function word(c:String):Bool return c.length == 1 && identPart(StringTools.fastCodeAt(c, 0));
 
 	// a binary operator between its operands: spaced, or (tight) where tokens would merge (`a - -b`, `x in y`)
 	function binary(sa:String, op:String, sb:String):String {
@@ -558,7 +558,7 @@ class Printer {
 				object(o) + "." + (n != name ? mark(e.pos, name) : "") + n;
 			case EFieldName(name, ns): quote(fname(name, ns));
 			case EPrivate(o, name): object(o) + (hot ? "[" + privateSymbol(name) + "]" : ".#" + name);
-			case EFriend(o, name): types == null && EsTools.validIdent(name) ? object(o) + "." + name : object(o) + "[" + quote(name) + "]";
+			case EFriend(o, name): types == null && validIdent(name) ? object(o) + "." + name : object(o) + "[" + quote(name) + "]";
 			case EIndex(o, k): object(o) + "[" + expr(k, SEQ) + "]";
 			case ECall(f, args): callee(f) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";
 			case ENew(c, args): "new " + newCallee(c) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";

@@ -5,7 +5,6 @@ import hxmc.es.Es;
 import haxe.io.Path;
 import core.TFunctions.*;
 import generators.Genjs;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -53,7 +52,7 @@ export type EnumValue = Hx.EnumValue;
 	public function externDeclarations(dir:String) {
 		var globals = new Map<TClass, String>();
 		for (t in gen.com.types) switch t {
-			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(Generator.dot(c.clPath))):
+			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(dot(c.clPath))):
 				if (gen.stdExtern(c)) continue;
 				var p = Genjs.getGeneratedClassPath(c);
 				var parts = p.pack.concat([p.name]);
@@ -74,7 +73,7 @@ export type EnumValue = Hx.EnumValue;
 				case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_): return null;
 				case _:
 			}
-			var item = gen.byPath.get(Generator.dot(tPath(t)));
+			var item = gen.byPath.get(dot(tPath(t)));
 			if (item == null || gen.files[item.file].path == null) return null;
 			return "import(" + Printer.quote("./" + gen.files[item.file].path) + ")." + item.sym.name;
 		}
@@ -131,7 +130,7 @@ export type EnumValue = Hx.EnumValue;
 		var exposedAt = new haxe.ds.ObjectMap<TClass, String>();
 		var entries:Array<{path:String, c:TClass, f:Null<TClassField>}> = [];
 		for (item in gen.items) switch item.t {
-			case TClassDecl(c) if (Generator.fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
+			case TClassDecl(c) if (fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
 				Genjs.processExpose(c.clMeta, () -> item.path, s -> {
 					if (!exposedAt.exists(c)) exposedAt.set(c, s);
 					entries.push({path: s, c: c, f: null});
@@ -148,7 +147,7 @@ export type EnumValue = Hx.EnumValue;
 					wanted.set(a, true);
 					abstracts.push(a);
 				}
-				"HxTypes." + Generator.dot(a.aPath);
+				"HxTypes." + dot(a.aPath);
 			case _: null;
 		}
 		var dts = new Dts(ref);
@@ -223,7 +222,7 @@ export type EnumValue = Hx.EnumValue;
 			case null | ELiterals:
 				var lits = Casts.enumValues(a);
 				var self = lits != null ? (lits.length > 1 ? "(" + lits.join(" | ") + ")" : lits[0]) : (v.indexOf("|") >= 0 || v.indexOf("=>") >= 0 ? "(" + v + ")" : v);
-				var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(Generator.dot(a.aPath)) + ": " + v + " } }";
+				var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(dot(a.aPath)) + ": " + v + " } }";
 				parts = [if (to && from) v else if (to) self + " & " + tag else tag];
 				if (from && !to) parts.push(v);
 			case EEnum:

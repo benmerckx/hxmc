@@ -8,6 +8,7 @@ import core.TFunctions.*;
 import core.Error;
 import generators.Gctx;
 import hxmc.es.Splits;
+import hxmc.es.Es;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -35,7 +36,7 @@ class ModuleOrder {
 			var r = [];
 			for (item in gen.files[i].items) switch item.t {
 				case TClassDecl({clSuper: {cls: s}}):
-					var other = gen.byPath.get(Generator.dot(s.clPath));
+					var other = gen.byPath.get(dot(s.clPath));
 					if (other != null && other.file != i) r.push({item: item, to: other.file});
 				case _:
 			}
@@ -106,7 +107,7 @@ class ModuleOrder {
 			var pos = core.Globals.nullPos;
 			var own = Lambda.find(f.items, isModuleType);
 			if (own != null) pos = tInfos(own.t).mtNamePos else {
-				var m = gen.com.main.mainPath == null ? null : gen.byPath.get(Generator.dot(gen.com.main.mainPath));
+				var m = gen.com.main.mainPath == null ? null : gen.byPath.get(dot(gen.com.main.mainPath));
 				var main = m == null || m.cls == null ? null : m.cls.clStatics.get("main");
 				if (main != null) pos = main.cfNamePos else if (gen.com.main.mainExpr != null) pos = gen.com.main.mainExpr.epos;
 			}
@@ -123,7 +124,7 @@ class ModuleOrder {
 		var best = 0;
 		for (item in gen.files[i].items) switch item.t {
 			case TClassDecl({clSuper: {cls: s}}):
-				var other = gen.byPath.get(Generator.dot(s.clPath));
+				var other = gen.byPath.get(dot(s.clPath));
 				if (other != null && other.file != i) best = Std.int(Math.max(best, rankOf(other.file) + 1));
 			case _:
 		}
@@ -174,7 +175,7 @@ class ModuleOrder {
 				var best = 0;
 				for (item in gen.files[i].items) switch item.t {
 					case TClassDecl({clSuper: {cls: s}}):
-						var other = gen.byPath.get(Generator.dot(s.clPath));
+						var other = gen.byPath.get(dot(s.clPath));
 						if (other != null && other.file != i && inCycle.exists(other.file)) best = Std.int(Math.max(best, depthOf(other.file) + 1));
 					case _:
 				}
@@ -235,7 +236,7 @@ class ModuleOrder {
 			var seen = new Map<Int, Bool>();
 			closure([f.id], seen);
 			for (t in f.chunk.types) {
-				var item = gen.byPath.get(Generator.dot(tPath(t.t)));
+				var item = gen.byPath.get(dot(tPath(t.t)));
 				if (item != null && !seen.exists(item.file) && gen.modules.hasValue(gen.files[item.file]) && !f.deps.contains(item.file)) f.deps.push(item.file);
 			}
 		}
@@ -306,7 +307,7 @@ class ModuleOrder {
 		var out = [];
 		for (item in gen.items) switch item.t {
 			case TClassDecl(c = {clSuper: {cls: s}}) if (!hasClassFlag(c, CInterface)):
-				var other = gen.byPath.get(Generator.dot(s.clPath));
+				var other = gen.byPath.get(dot(s.clPath));
 				if (other == null || other.file == item.file) continue;
 				var a = gen.modules.finished.get(other.file), b = gen.modules.finished.get(item.file);
 				if (b != null && (a == null || a > b) && !out.contains(item.file)) out.push(item.file);

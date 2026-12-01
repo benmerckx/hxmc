@@ -14,7 +14,6 @@ import generators.Genjs;
 import hxmc.es.Splits;
 import hxmc.es.Options;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 
 using StringTools;
 
@@ -253,26 +252,6 @@ class Generator {
 
 	// ------------------------------------------------------------------ the types
 
-	// a split's name as a file's: letters, digits, `-` and `_`, the rest `_`
-	static function fileName(name:String):String {
-		var b = new StringBuf();
-		for (i in 0...name.length) {
-			var c = StringTools.fastCodeAt(name, i);
-			b.addChar(if ((c >= "a".code && c <= "z".code) || (c >= "A".code && c <= "Z".code) || (c >= "0".code && c <= "9".code) || c == "-".code || c == "_".code) c else "_".code);
-		}
-		var s = b.toString();
-		return s == "" ? "split" : s;
-	}
-
-	static function dot(p:GlobalTypePath):String return Genjs.dotPath(p);
-
-	// the module of a class of module-level fields (Haxe 5's, or a class without a name: its statics at the top level)
-	static function fieldsModule(c:TClass):Null<ModuleDef> return switch c.clKind {
-		case KModuleFields(m): m;
-		case _ if (c.clPath.pack.length == 0 && c.clPath.name == ""): c.clModule;
-		case _: null;
-	}
-
 	function isRequire(c:TClass):Bool return hasClassFlag(c, CExtern) && Meta.has(Meta.JsRequire, c.clMeta);
 
 	// (modules) a @:jsRequire extern of no path that stands for the module's exports, not its default export: an enum
@@ -429,9 +408,6 @@ class Generator {
 		return ex(EMember(ex(EId(global("$hx"))), name));
 	}
 
-	// (`$hx.<name>`, of a binding of its own)
-	static function rtEx(name:String):Ex return ex(EMember(ex(EId(new Sym(SGlobal, "$hx"))), name));
-
 	// an enum value's index's key (TypeScript: a binding of its own)
 	public function index():Ex return ts != null ? ts.index() : rt("index");
 
@@ -454,14 +430,6 @@ class Generator {
 		return e;
 	}
 
-	// Genjs's runtime names, where untyped code still uses them
-	static final LEGACY = [
-		"$global" => "globalThis",
-		"$hxClasses" => "$hx.classes",
-		"$hxEnums" => "$hx.enums",
-		"$hx_exports" => "globalThis",
-	];
-
 	public function ident(name:String):Ex {
 		var l = LEGACY.get(name);
 		if (l != null) return ex(ERaw([RText(rawText(l))]));
@@ -479,12 +447,6 @@ class Generator {
 		rawUses(out);
 		return out;
 	}
-
-	// (Genjs's runtime names replaced by the runtime's)
-	static function legacyText(code:String):String return ~/\$[A-Za-z_]+/g.map(code, r -> {
-		var l = LEGACY.get(r.matched(0));
-		l == null ? r.matched(0) : l;
-	});
 
 	// what untyped code uses: the runtime's parts it names, the types it names by Genjs's names; its words, which no
 	// binding takes
@@ -810,31 +772,12 @@ class Generator {
 		u.done(lower);
 	}
 
-
-	static function key(name:String):Key return validIdent(name) ? KName(name) : KString(name);
-
-	// a Haxe field's key (its name minified: FieldNames)
-	static function fieldKey(name:String, ns:Ns):Key return validIdent(name) ? KField(name, ns) : KString(name);
-
-	// (FieldNames) the namespace of c's instances' fields, of its statics
-	static inline function ins(c:TClass):Ns return NInstance(c);
-
-	static inline function sns(c:TClass):Ns return NStatic(c);
-
 	// a method's function; TypeScript: one of several signatures (@:overload) takes and returns anything
 	function methodFn(lower:Lower, f:TClassField, fn:TFunc, e:TExpr):Fn {
 		var l = lower.func(fn, false, e.epos, f.cfType, f.cfParams);
 		if (ts != null) ts.method(f, l);
 		return l;
 	}
-
-	// (TypeScript) a variable only its class's constructor writes (Properties.readonlyVar): `readonly`
-	static function readonly(f:TClassField, m:Member):Member return Properties.readonlyVar(f) ? MReadonly(m) : m;
-
-	// (TypeScript) Haxe's `private`: `protected`
-	// (not an accessor method: a property's, which structures and interfaces name)
-	static function prot(f:TClassField, m:Member):Member
-		return hasClassFieldFlag(f, CfPublic) || ~/^(get|set)_/.match(f.cfName) ? m : MProtected(m);
 
 	function lowerClass(u:Lowering, item:Item, c:TClass, lower:Lower):ClassDecl {
 		var members:Array<Member> = [];
@@ -963,31 +906,8 @@ class Generator {
 	// (modules) the enum abstracts of no implementation, whose files have their values' objects
 	final enumObjects:Array<TAbstract> = [];
 
-	// (an enum abstract's value in its object) its literal, TypeScript: as its own type (`0 as $A.X`, a declared enum's member;
-	// `0 as unknown as typeof $A.X`, a unique symbol), or itself (Casts.ELiterals). name: the abstract's, field: the value's
-	static function enumConstEx(a:TAbstract, c:TConstant, name:String, field:String):Ex {
-		var lit = ex(switch c {
-			case TInt(i): ENum(Std.string(i));
-			case TFloat(s): ENum(s);
-			case TString(s): EStr(s);
-			case TBool(b): EBool(b);
-			case _: ENull;
-		});
-		return switch Casts.enumRep(a) {
-			case EEnum: ex(EAsType(lit, "$" + name + "." + field));
-			case ESymbols: ex(EAsType(ex(EAsType(lit, "unknown")), "typeof $" + name + "." + field));
-			case _: lit;
-		}
-	}
-
 	// the abstracts whose implementations stay classes (their types `A.Self`)
 	final abstractClasses = new haxe.ds.ObjectMap<TAbstract, Bool>();
-
-	// a member without its TypeScript modifiers (`protected`, `readonly`)
-	static function bare(m:Member):Member return switch m {
-		case MProtected(x) | MReadonly(x): bare(x);
-		case _: m;
-	}
 
 	// an implementation's members as an object's properties, or null: one an object cannot have; its statics' values but
 	// constants assigned after it (`after`: a value may call its functions, as a class's static initializer may), in order
@@ -1092,7 +1012,7 @@ class Generator {
 	// the files of an earlier build's splits of these names, removed (a split's file changes its name with its code)
 	function prune(dir:String, current:Map<String, Bool>) {
 		var names = new Map<String, Bool>();
-		for (f in files) if (isSplit(f)) names.set(fileName(f.chunk.name), true);
+		for (f in files) if (isSplit(f)) names.set(Bundler.fileName(f.chunk.name), true);
 		var re = ~/^(.+)_[0-9a-f]+(\.min)?\.js(\.map)?$/;
 		for (f in try sys.FileSystem.readDirectory(dir == "" ? "." : dir) catch (_:Dynamic) [])
 			if (!current.exists(f) && re.match(f) && names.exists(re.matched(1))) try sys.FileSystem.deleteFile(Path.join([dir, f])) catch (_:Dynamic) {}
@@ -1124,7 +1044,7 @@ class Generator {
 		for (a in enumObjects) {
 			var x = abstractTypes.get(a);
 			if (x.file != file.id) continue;
-			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
+			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: Casts.enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
 			body.push(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
 			body.push(st(SBlank));
 		}
@@ -1250,7 +1170,7 @@ class Generator {
 					var missing = [
 						for (v in Casts.enumFields(a))
 							if (!Lambda.exists(o, p -> p.key.match(KName(_ == v.name => true) | KField(_ == v.name => true, _))))
-								({key: KName(v.name), value: enumConstEx(a, v.c, d.name.name, v.name)} : Prop)
+								({key: KName(v.name), value: Casts.enumConstEx(a, v.c, d.name.name, v.name)} : Prop)
 					];
 					o = missing.concat(o);
 				}
@@ -1319,31 +1239,6 @@ class Generator {
 
 	// a top-level declaration, exported (modules)
 	function exp(s:St):St return modules != null ? st(SExport(s)) : s;
-
-	// an `__init__` after the types: in a block of its own where it declares, but not where untyped code may declare too
-	static function initStatements(init:Array<St>):Array<St> {
-		var declares = false, raw = false;
-		for (s in init) switch s.def {
-			case SVar(_) | SFunction(_) | SClass(_): declares = true;
-			case SExpr({def: ERaw(_)}) | SRaw(_): raw = true;
-			case _:
-		}
-		return declares && !raw ? [st(SBlock(init))] : init;
-	}
-
-	// whether e has untyped code (js.Syntax.code, untyped names)
-	static function hasRaw(e:TExpr):Bool {
-		var found = false;
-		function walk(e:TExpr) {
-			if (found) return;
-			switch e.eexpr {
-				case TIdent(_) | TCall({eexpr: TField(_, FStatic({clPath: {pack: ["js"], name: "Syntax"}}, {cfName: "code" | "plainCode"}))}, _): found = true;
-				case _: Texpr.iter(walk, e);
-			}
-		}
-		walk(e);
-		return found;
-	}
 
 	// a module's fields (Haxe 5's module-level functions and variables) as declarations at the file's top level, a variable
 	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose

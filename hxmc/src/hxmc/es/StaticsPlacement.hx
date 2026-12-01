@@ -4,7 +4,7 @@ import core.TType;
 import core.TFunctions.*;
 import core.Texpr;
 import generators.Gctx;
-import hxmc.es.Es.EsTools.*;
+import hxmc.es.Es;
 import hxmc.es.Generator;
 
 // where the statics and `__init__`s go: in their class's body where what they reach is initialized before them, else
@@ -28,7 +28,7 @@ class StaticsPlacement {
 		// as the binding that is the class once its body has run)
 		var owners:Array<String> = [];
 		function need(t:ModuleType) {
-			var path = Generator.dot(tPath(t));
+			var path = dot(tPath(t));
 			var i = gen.byPath.get(path);
 			if (i != null) out.set(i.index, (owners.length > 0 && owners[owners.length - 1] != path) || out.get(i.index) == true);
 		}
@@ -43,7 +43,7 @@ class StaticsPlacement {
 		function field(cf:TClassField, c:TClass, instance = false) {
 			if (seen.exists(cf)) return;
 			seen.set(cf, true);
-			owners.push(Generator.dot(c.clPath));
+			owners.push(dot(c.clPath));
 			switch cf.cfExpr {
 				case null:
 				case {eexpr: TFunction(f)}: body(f.tfExpr);
@@ -211,7 +211,7 @@ class StaticsPlacement {
 				var c = item.cls;
 				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
 				// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
-				item.initInBody = init == null || (!Generator.hasRaw(init) && ready(item, init));
+				item.initInBody = init == null || (!hasRaw(init) && ready(item, init));
 				// (modules: one that cannot run as its module does runs in the entry, before the main code)
 				if (gen.modules != null && init != null && !item.initInBody) item.initLate = !ready(item, init);
 				// (bundled: the statics after one that waits, wait too, in their order; modules: each is lazy or not)
@@ -248,7 +248,7 @@ class StaticsPlacement {
 			gen.current = 0;
 			var init = item.cls.clInit.cfExpr;
 			gen.modules.lateInits.push(st(SComment(item.path + ".__init__")));
-			for (s in Generator.initStatements(gen.lowerNow(lower -> {
+			for (s in initStatements(gen.lowerNow(lower -> {
 				lower.prepare(init);
 				lower.statements(init);
 			}, true)))

@@ -5,7 +5,6 @@ import core.Globals;
 import core.Error;
 import hxmc.es.Splits;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 // what a lowering used of the program (Lower.Resolve's calls), in its order; `file`: the file its code is in
@@ -69,7 +68,7 @@ class Lowering implements Lower.Resolve {
 	}
 
 	public function typeByPath(pack:Array<String>, name:String, p:Pos):Ex {
-		var path = Generator.dot({pack: pack, name: name});
+		var path = dot({pack: pack, name: name});
 		if (!gen.byPath.exists(path)) Error.abort("es: " + path + " is not in the program", p);
 		uses.push(UPath(path, file));
 		return ex(ERef(RPath(path)));
@@ -87,7 +86,7 @@ class Lowering implements Lower.Resolve {
 
 	public function rt(name:String):Ex {
 		uses.push(URt(name, file));
-		return Generator.rtEx(name);
+		return rtEx(name);
 	}
 
 	public function index():Ex {
@@ -97,14 +96,14 @@ class Lowering implements Lower.Resolve {
 	}
 
 	public function ident(name:String):Ex {
-		var l = Generator.LEGACY.get(name);
+		var l = LEGACY.get(name);
 		if (l != null) return ex(ERaw([RText(rawText(l))]));
 		uses.push(UIdent(name, file));
 		return ex(ERef(RIdent(name)));
 	}
 
 	public function rawText(code:String):String {
-		var out = Generator.legacyText(code);
+		var out = legacyText(code);
 		uses.push(URaw(out, file));
 		return out;
 	}

@@ -5,7 +5,6 @@ import core.TFunctions.*;
 import core.Meta;
 import generators.Genjs;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 // TypeScript's output (es-modules, an output named `.ts`, docs/js.md): what the generator does beyond JavaScript's. The
@@ -53,12 +52,12 @@ class TypeScript {
 		switch t {
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				// (an extern of a class the program has, by its @:native path: that class)
-				var item = gen.byPath.get(Generator.dot(c.clPath));
+				var item = gen.byPath.get(dot(c.clPath));
 				if (item != null) return typeName(f, names, item.sym, item.file);
 				// (std's extern of a class TypeScript's lib declares: that one)
 				var p = Genjs.getGeneratedClassPath(c);
 				// (over an ArrayBuffer, as Haxe has it: TypeScript's (5.7) are generic, `ArrayBufferLike` by default, which a `Blob` does not take)
-				return p.pack.length == 0 && TS_LIB.contains(p.name) && StringTools.startsWith(Generator.dot(c.clModule.mPath), "js.lib.") ? p.name + "<ArrayBuffer>" : null;
+				return p.pack.length == 0 && TS_LIB.contains(p.name) && StringTools.startsWith(dot(c.clModule.mPath), "js.lib.") ? p.name + "<ArrayBuffer>" : null;
 			case TAbstractDecl({aPath: {pack: [], name: "EnumValue"}}):
 				return enumValueRef(names);
 			// (an abstract: its type, its module's, imported as a type where it is another's)
@@ -70,7 +69,7 @@ class TypeScript {
 				return null;
 			case _:
 		}
-		var item = gen.byPath.get(Generator.dot(tPath(t)));
+		var item = gen.byPath.get(dot(tPath(t)));
 		return item == null ? null : typeName(f, names, item.sym, item.file);
 	}
 
@@ -139,24 +138,24 @@ class TypeScript {
 	// a class's variables, declared; its abstract methods
 	public function declarations(c:TClass, member:(Member, ?TClassField) -> Void) for (f in c.clFields) switch f.cfKind {
 		case Var(_) if (isPhysicalField(f)):
-			member(Generator.prot(f, Generator.readonly(f, MDeclare(Generator.fieldKey(f.cfName, Generator.ins(c)), f.cfType, false))), f);
+			member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, ins(c)), f.cfType, false))), f);
 		case Method(_) if (f.cfExpr == null && hasClassFlag(c, CAbstract)):
-			member(Generator.prot(f, MAbstract(Generator.fieldKey(f.cfName, Generator.ins(c)), f.cfType, f.cfParams)));
+			member(prot(f, MAbstract(fieldKey(f.cfName, ins(c)), f.cfType, f.cfParams)));
 		case _:
 	}
 
 	// a static variable of no value in the class, declared, as Haxe has it
 	public function staticDeclaration(c:TClass, f:TClassField):Member
-		return Generator.prot(f, Generator.readonly(f, MDeclare(Generator.fieldKey(f.cfName, Generator.sns(c)), f.cfType, true)));
+		return prot(f, readonly(f, MDeclare(fieldKey(f.cfName, sns(c)), f.cfType, true)));
 
 	// a class's static assigned from outside it: past `protected` and `readonly`, its value lowered as code outside the
 	// class (past `protected` too)
 	public function staticAssigned(item:Item, c:TClass, f:TClassField):{target:Ex, value:Ex} {
 		var self = ex(EId(item.sym));
 		return {
-			target: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, Generator.sns(c))
+			target: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
 				: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
-				: Lower.field(self, f.cfName, Generator.sns(c)),
+				: Lower.field(self, f.cfName, sns(c)),
 			value: gen.lowerNow(l -> {
 				l.cls = null;
 				l.prepare(f.cfExpr);
@@ -165,12 +164,12 @@ class TypeScript {
 		};
 	}
 
-	// an enum abstract's values, constants of their own types (Generator.enumConstEx), by name
+	// an enum abstract's values, constants of their own types (Casts.enumConstEx), by name
 	public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> {
 		var consts = new Map<String, Ex>();
 		for (f in c.clStatics) {
 			var v = Casts.enumConst(f);
-			if (v != null) consts.set(f.cfName, Generator.enumConstEx(a, v, name, f.cfName));
+			if (v != null) consts.set(f.cfName, Casts.enumConstEx(a, v, name, f.cfName));
 		}
 		return consts;
 	}

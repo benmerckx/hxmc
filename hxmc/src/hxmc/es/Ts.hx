@@ -2,7 +2,7 @@ package hxmc.es;
 
 import core.TType;
 import core.TFunctions.*;
-import hxmc.es.Es.EsTools;
+import hxmc.es.Es;
 
 // TypeScript's types as the printer writes them (Printer.types): Haxe's types in TypeScript's syntax (Dts's
 // mapping), a type's name as link has it in the file (`ref`, which notes the import it needs; null: `any`), the
@@ -61,7 +61,7 @@ class Ts implements Types {
 		if (supers.length > 0) b.add(" extends " + supers.join(", "));
 		b.add(" {\n");
 		for (f in c.clFields) {
-			var n = EsTools.validIdent(f.cfName) ? f.cfName : Printer.quote(f.cfName);
+			var n = validIdent(f.cfName) ? f.cfName : Printer.quote(f.cfName);
 			var opt = core.Meta.has(core.Meta.Optional, f.cfMeta) ? "?" : "";
 			switch [f.cfKind, follow(f.cfType)] {
 				case [Var(_), _]:
@@ -99,7 +99,7 @@ class Ts implements Types {
 			case [TInst(a, _), TInst(b, _)]: a == b;
 			case _: false;
 		}
-		function fieldKey(n:String) return EsTools.validIdent(n) ? n : Printer.quote(n);
+		function fieldKey(n:String) return validIdent(n) ? n : Printer.quote(n);
 		var ifaces = [];
 		// (the declaration's members: a nullary constructor's value (`value`: of a generic enum, not a GADT's
 		// constructor), the others' construct signatures)
@@ -172,7 +172,7 @@ class Ts implements Types {
 		var b = new StringBuf();
 		var exp = exported ? "export " : "";
 		var union = [for (i in ifaces) {
-			var n = EsTools.validIdent(i.ctor) && !EsTools.RESERVED.exists(i.ctor) ? i.ctor : "C" + i.index;
+			var n = validIdent(i.ctor) && !RESERVED.exists(i.ctor) ? i.ctor : "C" + i.index;
 			while (words.exists(n) || taken.exists(n) || n == name) n += "$";
 			taken.set(n, true);
 			i.ctor = n;

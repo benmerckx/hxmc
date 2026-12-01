@@ -13,7 +13,6 @@ import core.Texpr;
 import generators.Gctx;
 import generators.Genjs;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 
 using core.ds.VectorTools;
 
@@ -1119,7 +1118,7 @@ class Lower {
 		}
 		// (TypeScript: as the function takes them; a generic enum's constructor as a function, of which TypeScript infers
 		// none of the type arguments from the other's)
-		// (an abstract's method: its `this` the abstract, as Generator.abstractThis declares it)
+		// (an abstract's method: its `this` the abstract, as TypeScript.staticMethod declares it)
 		var self = switch callee.eexpr {
 			case TField(_, FStatic({clKind: KAbstractImpl(a)}, cf)) if (ts && hasClassFieldFlag(cf, CfImpl) && !hasClassFieldFlag(cf, CfAbstractConstructor)
 				&& Casts.branded(a)):

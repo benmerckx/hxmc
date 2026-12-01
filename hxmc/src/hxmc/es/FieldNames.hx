@@ -152,7 +152,7 @@ class FieldNames implements FieldSink {
 	// after the lowering (Lower.prepare: visit): the short names, the most used the shortest
 	public function finish() {
 		// (a name passed around as a string, to reflection somewhere: kept)
-		for (k in strings.keys()) if (hxmc.es.Es.EsTools.validIdent(k)) keep(k, "a string constant");
+		for (k in strings.keys()) if (hxmc.es.Es.validIdent(k)) keep(k, "a string constant");
 		// (what the generic code lets out: what its calls and instances give it, until no more does)
 		why = "given to generic code that lets it out";
 		var n = -1;
@@ -164,7 +164,7 @@ class FieldNames implements FieldSink {
 		// (a namespace's names that are not its own: the global namespace's)
 		var locals = [for (_ in nsUses) new Array<String>()];
 		for (ns in 0...nsUses.length) for (k => c in nsUses[ns]) if (local(ns, k)) locals[ns].push(k) else uses.set(k, (uses.exists(k) ? uses.get(k) : 0) + c);
-		var names = [for (k in uses.keys()) if (!kept.exists(k) && hxmc.es.Es.EsTools.validIdent(k)) k];
+		var names = [for (k in uses.keys()) if (!kept.exists(k) && hxmc.es.Es.validIdent(k)) k];
 		inline function byUse(m:StringMap<Int>) return (a:String, b:String) -> {
 			var d = m.get(b) - m.get(a);
 			d != 0 ? d : Reflect.compare(a, b);
@@ -178,7 +178,7 @@ class FieldNames implements FieldSink {
 					// (a namespace's: `name_<ns>`)
 					s = k + "_" + (ns < 0 ? "" : Std.string(ns));
 					while (kept.exists(s) || uses.exists(s)) s += "_";
-				} else do s = Bundler.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
+				} else do s = Bundler.shortName(i++) while (kept.exists(s) || hxmc.es.Es.RESERVED.exists(s) || avoid(s));
 				into.set(k, s);
 			}
 		}
@@ -428,10 +428,10 @@ class FieldNames implements FieldSink {
 
 	// whether name is one of namespace ns's own: no field of it is unified with a structure, nor is it kept
 	function local(ns:Int, name:String):Bool {
-		if (nsEnum[ns]) return !kept.exists(name) && hxmc.es.Es.EsTools.validIdent(name);
+		if (nsEnum[ns]) return !kept.exists(name) && hxmc.es.Es.validIdent(name);
 		// (read as a structure's anywhere, `(untyped x).name` too, which the typer does not unify: maybe a class's)
 		if (accessed.exists(name)) return false;
-		if (kept.exists(name) || !hxmc.es.Es.EsTools.validIdent(name)) return false;
+		if (kept.exists(name) || !hxmc.es.Es.validIdent(name)) return false;
 		var g = nsGlobal[ns];
 		if (g == null) {
 			// (its names unified with structures, an extern's: once per namespace)

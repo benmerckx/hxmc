@@ -1,7 +1,11 @@
 package hxmc.es;
 
+import core.Globals;
 import core.Globals.Pos;
 import core.TType;
+import core.TFunctions.*;
+import core.Texpr;
+import generators.Genjs;
 
 // JavaScript (ES2022), nothing else: what the generator decides is in the tree, the printer only writes it
 // (docs/js.md). Bindings are symbols (Sym), named once the whole output is known (Generator). What a lowering
@@ -273,30 +277,106 @@ enum MethodKind {
 	MkConstructor;
 }
 
-class EsTools {
-	public static inline function ex(def:ExDef, ?pos:Pos):Ex return new Ex(def, pos);
+// tools for building the tree, its names and keys, and what the generator asks of Haxe's types and code
+inline function ex(def:ExDef, ?pos:Pos):Ex return new Ex(def, pos);
 
-	public static inline function st(def:StDef, ?pos:Pos):St return new St(def, pos);
+inline function st(def:StDef, ?pos:Pos):St return new St(def, pos);
 
-	public static inline function identStart(c:Int):Bool return (c >= "a".code && c <= "z".code) || (c >= "A".code && c <= "Z".code) || c == "_".code || c == "$".code;
+inline function identStart(c:Int):Bool return (c >= "a".code && c <= "z".code) || (c >= "A".code && c <= "Z".code) || c == "_".code || c == "$".code;
 
-	public static inline function identPart(c:Int):Bool return identStart(c) || (c >= "0".code && c <= "9".code);
+inline function identPart(c:Int):Bool return identStart(c) || (c >= "0".code && c <= "9".code);
 
-	// (no regular expression: lowerings and printers run in parallel, an EReg's state is its own)
-	public static function validIdent(s:String):Bool {
-		if (s.length == 0 || !identStart(StringTools.fastCodeAt(s, 0))) return false;
-		for (i in 1...s.length) if (!identPart(StringTools.fastCodeAt(s, i))) return false;
-		return true;
-	}
-
-	// the reserved words of ES2022 a binding may not be (strict mode, modules)
-	public static final RESERVED = [
-		for (k in [
-			"await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
-			"extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null",
-			"package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var",
-			"void", "while", "with", "yield", "arguments", "eval", "undefined", "NaN", "Infinity"
-		])
-			k => true
-	];
+// (no regular expression: lowerings and printers run in parallel, an EReg's state is its own)
+function validIdent(s:String):Bool {
+	if (s.length == 0 || !identStart(StringTools.fastCodeAt(s, 0))) return false;
+	for (i in 1...s.length) if (!identPart(StringTools.fastCodeAt(s, i))) return false;
+	return true;
 }
+
+// a type's path, dotted (`pack.Name`, as Genjs has it)
+function dot(p:GlobalTypePath):String return Genjs.dotPath(p);
+
+// the module of a class of module-level fields (Haxe 5's, or a class without a name: its statics at the top level)
+function fieldsModule(c:TClass):Null<ModuleDef> return switch c.clKind {
+	case KModuleFields(m): m;
+	case _ if (c.clPath.pack.length == 0 && c.clPath.name == ""): c.clModule;
+	case _: null;
+}
+
+// an object's key of a name (quoted where it is no identifier)
+function key(name:String):Key return validIdent(name) ? KName(name) : KString(name);
+
+// a Haxe field's key (its name minified: FieldNames)
+function fieldKey(name:String, ns:Ns):Key return validIdent(name) ? KField(name, ns) : KString(name);
+
+// (FieldNames) the namespace of c's instances' fields, of its statics
+inline function ins(c:TClass):Ns return NInstance(c);
+
+inline function sns(c:TClass):Ns return NStatic(c);
+
+// (TypeScript) a variable only its class's constructor writes (Properties.readonlyVar): `readonly`
+function readonly(f:TClassField, m:Member):Member return Properties.readonlyVar(f) ? MReadonly(m) : m;
+
+// (TypeScript) Haxe's `private`: `protected`
+// (not an accessor method: a property's, which structures and interfaces name)
+function prot(f:TClassField, m:Member):Member
+	return hasClassFieldFlag(f, CfPublic) || ~/^(get|set)_/.match(f.cfName) ? m : MProtected(m);
+
+// a member without its TypeScript modifiers (`protected`, `readonly`)
+function bare(m:Member):Member return switch m {
+	case MProtected(x) | MReadonly(x): bare(x);
+	case _: m;
+}
+
+// (`$hx.<name>`, of a binding of its own)
+function rtEx(name:String):Ex return ex(EMember(ex(EId(new Sym(SGlobal, "$hx"))), name));
+
+// Genjs's runtime names, where untyped code still uses them
+final LEGACY = [
+	"$global" => "globalThis",
+	"$hxClasses" => "$hx.classes",
+	"$hxEnums" => "$hx.enums",
+	"$hx_exports" => "globalThis",
+];
+
+// (Genjs's runtime names replaced by the runtime's)
+function legacyText(code:String):String return ~/\$[A-Za-z_]+/g.map(code, r -> {
+	var l = LEGACY.get(r.matched(0));
+	l == null ? r.matched(0) : l;
+});
+
+// an `__init__` after the types: in a block of its own where it declares, but not where untyped code may declare too
+function initStatements(init:Array<St>):Array<St> {
+	var declares = false, raw = false;
+	for (s in init) switch s.def {
+		case SVar(_) | SFunction(_) | SClass(_): declares = true;
+		case SExpr({def: ERaw(_)}) | SRaw(_): raw = true;
+		case _:
+	}
+	return declares && !raw ? [st(SBlock(init))] : init;
+}
+
+// whether e has untyped code (js.Syntax.code, untyped names)
+function hasRaw(e:TExpr):Bool {
+	var found = false;
+	function walk(e:TExpr) {
+		if (found) return;
+		switch e.eexpr {
+			case TIdent(_) | TCall({eexpr: TField(_, FStatic({clPath: {pack: ["js"], name: "Syntax"}}, {cfName: "code" | "plainCode"}))}, _): found = true;
+			case _: Texpr.iter(walk, e);
+		}
+	}
+	walk(e);
+	return found;
+}
+
+// the reserved words of ES2022 a binding may not be (strict mode, modules)
+final RESERVED = [
+	for (k in [
+		"await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
+		"extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null",
+		"package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var",
+		"void", "while", "with", "yield", "arguments", "eval", "undefined", "NaN", "Infinity"
+	])
+		k => true
+];

@@ -4,7 +4,6 @@ import core.TType;
 import core.TFunctions.*;
 import hxmc.es.Splits;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 import hxmc.es.Generator;
 
 using StringTools;
@@ -55,7 +54,7 @@ class SplitImports {
 		var loaded = [for (k => v in before) k => v];
 		for (k in reach(list).keys()) loaded.set(k, true);
 		for (t in f.chunk.types) {
-			var item = gen.byPath.get(Generator.dot(tPath(t.t)));
+			var item = gen.byPath.get(dot(tPath(t.t)));
 			if (item != null && item.file > 0 && !loaded.exists(item.file) && gen.modules.hasValue(gen.files[item.file])) {
 				list.push(item.file);
 				for (k in reach([item.file]).keys()) loaded.set(k, true);
@@ -134,7 +133,7 @@ class SplitImports {
 		var out = [];
 		for (item in gen.items) if (fin.exists(item.file)) switch item.t {
 			case TClassDecl(c = {clSuper: {cls: s}}) if (!hasClassFlag(c, CInterface)):
-				var other = gen.byPath.get(Generator.dot(s.clPath));
+				var other = gen.byPath.get(dot(s.clPath));
 				if (other == null || other.file == item.file || before.exists(other.file)) continue;
 				var a = fin.get(other.file);
 				if ((a == null || a > fin.get(item.file)) && !out.contains(item.file)) out.push(item.file);
@@ -160,6 +159,6 @@ class SplitImports {
 	public function splitTable(file:OutFile->String):String {
 		var l = splitList();
 		inline function f(o:OutFile) return ex(EStr(StringTools.endsWith(file(o), ".js") ? file(o).substr(0, file(o).length - 3) : file(o)));
-		return gen.printer(gen.files[0]).expr(gen.tight ? ex(EArray([for (o in l) f(o)])) : ex(EObject([for (o in l) ({key: Generator.key(o.chunk.name), value: f(o)} : Prop)])), 1);
+		return gen.printer(gen.files[0]).expr(gen.tight ? ex(EArray([for (o in l) f(o)])) : ex(EObject([for (o in l) ({key: key(o.chunk.name), value: f(o)} : Prop)])), 1);
 	}
 }
