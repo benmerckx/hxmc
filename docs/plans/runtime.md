@@ -8,8 +8,9 @@ built: [hxmc.md](../hxmc.md#runtime-in-haxe).
 The collector is precise, generational and copying, which fits Haxe's
 allocation patterns. Its weak points:
 
-- **Major pauses grow with the live heap.** Incremental or concurrent
-  marking of the old generation, as Go does.
+- **Major pauses grow with the live heap.** Incremental, then concurrent
+  marking of a non-moving old generation, as OCaml does, in an opt-in
+  mode: [low-latency-gc.md](low-latency-gc.md).
 - **Medium-lived objects.** A minor collection promotes whatever survives
   it once, so the old space fills with objects that die soon after (9% of
   what tink_json allocates). An aging survivor space keeps them young.
