@@ -113,6 +113,15 @@ class Gc {
 	// (-D hxmc.gc=low-latency: 1 while the old space is being marked, read by
 	// every reference store's deletion barrier, MemLower.markBarrier)
 	@:hxmc.export("rt_marking") static var marking:Int;
+	// (low-latency: the roots marked rather than forwarded, Mark.major; the
+	// sweeps after a mark, whose survivors are marked and stay where they are)
+	static var markRoots:Bool;
+	static var markSweep:Bool;
+
+	// -D hxmc.gc=low-latency: the old space's objects never move, a major
+	// collection marks (Mark)
+	static inline function low():Bool
+		return #if (hxmc.gc == "low-latency") true #else false #end;
 	@:hxmc.export("rt_young_end") static var youngEnd:Ptr;
 	@:hxmc.export("hxmc_young_next") static var youngNext:Ptr; // the free part: TLABs are taken from here
 	static var youngDirty:Ptr; // the nursery above this holds zeros (never used since fresh or released)
@@ -321,13 +330,26 @@ class Gc {
 		unlockLeaf(weakLock);
 	}
 
+	// (the sweeps after a collection of the nursery, and of [lo, hi) for a
+	// major one: whether o was in what was collected, whether it survived,
+	// and where it is now; low-latency's major collection marks: the old
+	// space was collected, what is marked survived where it is)
+	@:hxmc.unsafe(gc) static inline function collectedIn(o:Ptr, lo:Ptr, hi:Ptr):Bool
+		return low() && markSweep ? inOld(o) : inYoung(o) || (lo.ult(o) && !hi.ult(o));
+
+	@:hxmc.unsafe(gc) static inline function survived(o:Ptr):Bool
+		return low() && markSweep ? Mark.isMarked(o) : isFwd(hdrW0(o));
+
+	@:hxmc.unsafe(gc) static inline function survivor(o:Ptr):Ptr
+		return low() && markSweep ? o : fwdAddr(o);
+
 	// after a collection of the nursery (and of [lo, hi) for a major one): the
 	// slots' objects moved, or dead and the slots null
 	@:hxmc.unsafe static function sweepWeak(lo:Ptr, hi:Ptr) {
 		for (i in 1...nweak) {
 			var o = Mem.getPtr(weakSlots, 8 * i);
-			if (o.isNull() || Mem.getI32(weakSlots, 8 * i) & 1 != 0 || !(inYoung(o) || (lo.ult(o) && !hi.ult(o)))) continue;
-			Mem.setPtr(weakSlots, 8 * i, isFwd(hdrW0(o)) ? fwdAddr(o) : Ptr.nil());
+			if (o.isNull() || Mem.getI32(weakSlots, 8 * i) & 1 != 0 || !collectedIn(o, lo, hi)) continue;
+			Mem.setPtr(weakSlots, 8 * i, survived(o) ? survivor(o) : Ptr.nil());
 		}
 	}
 
@@ -508,7 +530,7 @@ class Gc {
 		return fromStart.ult(p) && !fromEnd.ult(p);
 
 	@:hxmc.unsafe(gc) static inline function inOld(p:Ptr):Bool
-		return oldStart.ult(p) && !oldPtr.ult(p);
+		return oldStart.ult(p) && !(low() ? Mark.top : oldPtr).ult(p);
 
 	// where the nursery's allocations end: 8 bytes short of youngEnd where an
 	// object may have no slots (its address its end: inYoung)
@@ -583,7 +605,7 @@ class Gc {
 	// a root forwarded, then everything reachable from it that is still to
 	// copy (depth-first), or forwarded alone (the breadth-first scan)
 	@:hxmc.unsafe static function fwdAs(p:Ptr, root:Bool):Ptr
-		return root ? fwdRoot(p) : fwd(p);
+		return low() && markRoots ? Mark.root(p) : root ? fwdRoot(p) : fwd(p);
 
 	// (few values live across the copies' calls: they stay in registers; one
 	// loop per forwarding)
@@ -980,7 +1002,7 @@ class Gc {
 		} else
 			while (s.ult(top)) {
 				var v = Mem.getPtr(s, 0);
-				if (!v.isNull()) Mem.setPtr(s, 0, fwd(v));
+				if (!v.isNull()) Mem.setPtr(s, 0, fwdAs(v, false));
 				s = s.add(8);
 			}
 	}
@@ -1117,8 +1139,8 @@ class Gc {
 		for (i in 0...nnatives) {
 			var e = natives.add(NATIVE_BYTES * i);
 			var o = Mem.getPtr(e, 0);
-			if (inYoung(o) || (lo.ult(o) && !hi.ult(o))) {
-				if (!isFwd(hdrW0(o))) {
+			if (collectedIn(o, lo, hi)) {
+				if (!survived(o)) {
 					if (ndead == deadCap) {
 						deadCap = deadCap == 0 ? 64 : deadCap * 2;
 						deadNatives = LibC.realloc(deadNatives, (deadCap : I64) * NATIVE_BYTES);
@@ -1127,7 +1149,7 @@ class Gc {
 					ndead++;
 					continue;
 				}
-				o = fwdAddr(o);
+				o = survivor(o);
 			}
 			var d = natives.add(NATIVE_BYTES * live);
 			if (d != e) LibC.memcpy(d, e, NATIVE_BYTES);
@@ -1172,7 +1194,9 @@ class Gc {
 		var par = parReady(youngUsed);
 		// (in parallel, the PLABs' rest: a 32nd of what they hold at most, and a PLAB per thread)
 		var room = par ? youngUsed + youngUsed / 32 + (parThreads : I64) * PLAB_BYTES : youngUsed;
-		if (oldEnd.diff(oldPtr) < room + 64 || (Foreign.budget > 0 && Foreign.promoted >= Foreign.budget)) {
+		if (low())
+			Mark.ensureSpan(room + 64);
+		else if (oldEnd.diff(oldPtr) < room + 64 || (Foreign.budget > 0 && Foreign.promoted >= Foreign.budget)) {
 			majorAndTime(0);
 			return;
 		}
@@ -1862,9 +1886,19 @@ class Gc {
 		return t;
 	}
 
+	// finaliser i's entry queued (its value found unreachable)
+	@:hxmc.unsafe static function queueFinal(i:Int) {
+		if (finalQlen == finalQcap) {
+			finalQcap = finalQcap == 0 ? 64 : finalQcap * 2;
+			finalQueue = LibC.realloc(finalQueue, (finalQcap : I64) * 16);
+		}
+		LibC.memcpy(finalQueue.add(16 * finalQlen), finals.add(16 * i), 16);
+		finalQlen++;
+	}
+
 	@:hxmc.unsafe static function majorAndTime(need:I64) {
 		var t0 = stats ? Os.now() : 0.0;
-		majorCollect(need);
+		if (low()) Mark.major(need, false) else majorCollect(need);
 		if (stats) majorSecs += Os.now() - t0;
 	}
 
@@ -1939,12 +1973,7 @@ class Gc {
 			while (i-- > 0) {
 				var v = Mem.getPtr(finals, 16 * i + 8);
 				if ((inYoung(v) || inFrom(v)) && !isFwd(hdrW0(v))) {
-					if (finalQlen == finalQcap) {
-						finalQcap = finalQcap == 0 ? 64 : finalQcap * 2;
-						finalQueue = LibC.realloc(finalQueue, (finalQcap : I64) * 16);
-					}
-					LibC.memcpy(finalQueue.add(16 * finalQlen), finals.add(16 * i), 16);
-					finalQlen++;
+					queueFinal(i);
 					Mem.setPtr(finals, 16 * i, Ptr.nil());
 				}
 			}
@@ -2048,7 +2077,10 @@ class Gc {
 	static inline var MULT_MAX = 16;
 
 	@:hxmc.unsafe static function majorLimit(collected:I64, need:I64)
-		oldEnd = oldStart.addL(limitFor(oldPtr.diff(oldStart), collected, need));
+		majorLimitLive(oldPtr.diff(oldStart), collected, need);
+
+	@:hxmc.unsafe static function majorLimitLive(live:I64, collected:I64, need:I64)
+		oldEnd = oldStart.addL(limitFor(live, collected, need));
 
 	// (the policy: of what is live, a kernel over the policy's statics)
 	@:hxmc.kernel static function limitFor(live:I64, collected:I64, need:I64):I64 {
@@ -2386,12 +2418,18 @@ class Gc {
 			var used = youngNext.diff(youngStart);
 			minor();
 			if (majors == m0) {
+				var promoted = low() ? Mark.promoted() : oldPtr.diff(before);
 				youngBytes += used;
-				promotedBytes += oldPtr.diff(before);
-				if (!minorFixed) adaptNursery(oldPtr.diff(before), used, allocating);
+				promotedBytes += promoted;
+				if (!minorFixed) adaptNursery(promoted, used, allocating);
 				#if hxmc.gc_prefault
-				if (pfState >= 0) prefaultAhead(oldPtr.diff(before));
+				if (pfState >= 0) prefaultAhead(promoted);
 				#end
+				if (low() && Mark.wantMajor()) {
+					var t0 = stats ? Os.now() : 0.0;
+					Mark.major(0, true);
+					if (stats) majorSecs += Os.now() - t0;
+				}
 			}
 		}
 		allocating = 0;
@@ -2553,6 +2591,12 @@ class Gc {
 		if ((bytes : I64) > (minorSize >> 2) && !(Atomic.load32(Mem.sym("rt_nthreads")) == 1 && youngRoom(bytes, raw))) {
 			Atomic.add64(Mem.sym("hxmc_gc_large_bytes"), bytes);
 			Threads.self.value.allocated += bytes;
+			if (low()) {
+				p = Mark.allocLarge(bytes);
+				Mem.setI64(p, 0, header);
+				if (!raw) LibC.memset(p.add(8), 0, bytes - 8);
+				return p.add(8);
+			}
 			var cell = Mem.sym("hxmc_old_ptr");
 			p = Ptr.ofI64(Atomic.load64(cell));
 			while (true) {
@@ -2850,6 +2894,12 @@ class Gc {
 		dumpTop0 = region0;
 		dumpTop1 = region1;
 		dumpOld(oldEnd);
+		if (low()) {
+			Mark.init();
+			#if hxmc.gc_prefault
+			pfState = -1; // (the old space's pages are taken as spans, not in order)
+			#end
+		}
 		// the shadow stack: reserved, committed as touched, with a guard page
 		// above it: as deep as the main C stack (rt_run_main)
 		var sbytes:I64 = (1 : I64) << 30, page = Os.pageSize();
@@ -2963,7 +3013,7 @@ class Gc {
 			r.str(" MB, peak ");
 			r.int(Mem.getI64(rss, 8) >> 10, 0);
 			r.str(" MB; old ");
-			r.int(oldPtr.diff(oldStart) >> 20, 0);
+			r.int((low() ? Mark.pageBytes() : oldPtr.diff(oldStart)) >> 20, 0);
 			r.str(" MB used of ");
 			r.int(oldEnd.diff(oldStart) >> 20, 0);
 			r.str(" MB limit\n");
@@ -2991,7 +3041,7 @@ class Gc {
 			r.str(" major (");
 			r.fixed(majorSecs, 2, 0);
 			r.str("s), old ");
-			r.int(oldPtr.diff(oldStart) >> 20, 0);
+			r.int((low() ? Mark.pageBytes() : oldPtr.diff(oldStart)) >> 20, 0);
 			r.str(" MB used; promoted ");
 			r.int(promotedBytes >> 20, 0);
 			r.str(" of ");
@@ -3118,7 +3168,8 @@ class Gc {
 	// what the old space holds (large objects included) and the nursery up to
 	// what the threads took of it (hxmc.GcStats.liveBytes)
 	@:hxmc.unsafe public static function liveBytes():Float {
-		var b:Float = cast(Ptr.ofI64(Atomic.load64(Mem.sym("hxmc_old_ptr"))).diff(oldStart) + Ptr.ofI64(Atomic.load64(Mem.sym("hxmc_young_next"))).diff(youngStart));
+		var old = low() ? Mark.used : Ptr.ofI64(Atomic.load64(Mem.sym("hxmc_old_ptr"))).diff(oldStart);
+		var b:Float = cast(old + Ptr.ofI64(Atomic.load64(Mem.sym("hxmc_young_next"))).diff(youngStart));
 		return b;
 	}
 
