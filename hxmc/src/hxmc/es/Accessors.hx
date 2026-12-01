@@ -23,7 +23,7 @@ class Accessors {
 	public function decideProperties() {
 		for (item in gen.items) for (f in item.statics) if (gen.props.mayBack(f) && !item.inBody.get(f)) gen.props.exclude(f, "a static set after its class");
 		gen.props.decide();
-		if (Gctx.rawDefined(gen.com, "hxmc.js.properties_report")) Sys.println(gen.props.report());
+		if (gen.options.properties.report) Sys.println(gen.props.report());
 	}
 
 	// an accessor's call as its family is: the property (`o.x`; `o.x = v`, its value used for nothing), else the call

@@ -52,6 +52,8 @@ interface Resolve {
 	function declare(s:Sym):Void;
 	// whether the output is TypeScript (casts where Haxe accepted what TypeScript would not)
 	function ts():Bool;
+	// es-modules
+	function modules():Bool;
 	// (TypeScript) an abstract's object of its implementation, as a value (an enum abstract's values: `A.X`)
 	function abstractValue(a:TAbstract, p:Pos):Ex;
 	// (Properties) a call of a method of an accessor's name (args: its arguments; discarded: its value used for nothing), one
@@ -96,7 +98,7 @@ class Lower {
 		this.com = com;
 		this.r = r;
 		this.ts = r.ts();
-		this.modules = Gctx.definedValueSafe(com, "hxmc.js") == "es-modules";
+		this.modules = r.modules();
 	}
 
 	// a static's name in the output: an abstract's constructor's `new` (es-modules: `A.new(...)`, as Haxe writes `new A(...)`;

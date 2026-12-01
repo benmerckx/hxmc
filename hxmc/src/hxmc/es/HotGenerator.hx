@@ -29,13 +29,8 @@ class HotGenerator extends Generator {
 	// the patch's file
 	var hotFile:Null<OutFile> = null;
 
-	public function new(com:Gctx) {
-		super(com);
-		if (!modules) Error.abort("hxmc.js.hot: es-modules's (-D hxmc.js=es-modules)", core.Globals.nullPos);
-		// (a patch is JavaScript the running program imports, which TypeScript's output is not until compiled)
-		if (tsOut) Error.abort("hxmc.js.hot: not with TypeScript's output (an output named .ts)", core.Globals.nullPos);
-		if (Gctx.definedValueSafe(com, "hxmc.js.minify") != "")
-			Error.abort("hxmc.js.hot: not minified (a patch names what the running program has by its names)", core.Globals.nullPos);
+	public function new(com:Gctx, options:Options) {
+		super(com, options);
 		hot = new Hot(Path.directory(com.file));
 	}
 

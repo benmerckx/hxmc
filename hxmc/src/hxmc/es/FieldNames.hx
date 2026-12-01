@@ -56,6 +56,8 @@ class FieldNames implements FieldSink {
 	public final kept = new StringMap<String>();
 
 	final com:Gctx;
+	// (-D hxmc.js.minify.fields=debug: `name_`, readable)
+	final debug:Bool;
 	final uses = new StringMap<Int>();
 	final kids = new Map<TClass, Array<TClass>>();
 	final sharedClasses = new Map<TClass, Bool>();
@@ -77,7 +79,8 @@ class FieldNames implements FieldSink {
 	final hits = new StringMap<Bool>();
 
 	// (runtime: the runtime's source, js.Hx)
-	public function new(com:Gctx, runtime:String) {
+	public function new(com:Gctx, runtime:String, debug:Bool) {
+		this.debug = debug;
 		this.com = com;
 		families();
 		for (k in KEEP) keep(k, "JavaScript reads it");
@@ -167,8 +170,6 @@ class FieldNames implements FieldSink {
 			d != 0 ? d : Reflect.compare(a, b);
 		}
 		names.sort(byUse(uses));
-		// (-D hxmc.js.minify.fields=debug: `name_`, readable)
-		var debug = Gctx.definedValueSafe(com, "hxmc.js.minify.fields") == "debug";
 		function assign(l:Array<String>, into:StringMap<String>, avoid:String->Bool, ns = -1) {
 			var i = 0;
 			for (k in l) {

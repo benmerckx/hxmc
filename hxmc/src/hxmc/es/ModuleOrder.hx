@@ -90,7 +90,7 @@ class ModuleOrder {
 			gen.files.push(f);
 			item.file = f.id;
 			f.items.push(item);
-			if (Gctx.rawDefined(gen.com, "hxmc.js.order_report")) Sys.println("es-modules: " + item.path + " in a file of its own (" + f.path + "): its module and its super class's extend each other's classes");
+			if (gen.options.orderReport) Sys.println("es-modules: " + item.path + " in a file of its own (" + f.path + "): its module and its super class's extend each other's classes");
 		}
 	}
 
@@ -189,7 +189,7 @@ class ModuleOrder {
 			gen.barrelMembers.set(b.id, c);
 			for (i in c) gen.barrelOf.set(i, b.id);
 			b.deps = c.copy();
-			if (Gctx.rawDefined(gen.com, "hxmc.js.order_report"))
+			if (gen.options.orderReport)
 				Sys.println("es-modules: " + b.path + " orders a cycle of " + c.length + " files whose classes extend each other's (" + [for (i in c) gen.files[i].path].join(", ") + ")");
 		}
 		for (f in gen.files) if (!gen.barrelMembers.exists(f.id)) f.deps = gen.barrelDeps(f, f.deps);
@@ -267,7 +267,7 @@ class ModuleOrder {
 			fix();
 		}
 		for (i in lateFiles()) Sys.println("es-modules: " + gen.files[i].path + " defines a class before its super class's module runs (a cycle)");
-		if (Gctx.rawDefined(gen.com, "hxmc.js.order_report"))
+		if (gen.options.orderReport)
 			Sys.println("es-modules: " + fixes.length + " modules run first (" + [for (i in fixes) gen.files[i].path].join(", ") + ")");
 	}
 

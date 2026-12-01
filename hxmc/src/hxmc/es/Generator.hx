@@ -12,6 +12,7 @@ import core.Texpr;
 import generators.Gctx;
 import generators.Genjs;
 import hxmc.es.Splits;
+import hxmc.es.Options;
 import hxmc.es.Es;
 import hxmc.es.Es.EsTools.*;
 
@@ -142,6 +143,10 @@ class Generator {
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
 	// the file being lowered
 	var current = 0;
+	// what the generator is asked to do (Options)
+	final options:Options;
+	// (bundled: its options; null for es-modules)
+	final bundling:Null<Bundling>;
 	// -D hxmc.js=es-modules: an ES module per Haxe module (else the bundled output)
 	final modules:Bool;
 	final moduleFiles = new Map<String, Int>();
@@ -164,16 +169,17 @@ class Generator {
 	// the splits' loading (SplitImports)
 	final splitImports:SplitImports;
 
-	public function new(com:Gctx) {
+	public function new(com:Gctx, options:Options) {
 		this.com = com;
+		this.options = options;
 		splits = new Splits(com);
-		modules = Gctx.definedValueSafe(com, "hxmc.js") == "es-modules";
-		tsOut = modules && StringTools.endsWith(com.file, ".ts");
+		bundling = switch options.layout {
+			case Bundled(b): b;
+			case Modules(_): null;
+		}
+		modules = bundling == null;
+		tsOut = options.layout.match(Modules(Ts));
 		ext = tsOut ? ".ts" : ".js";
-		if (!modules && StringTools.endsWith(com.file, ".ts")) Error.abort("hxmc.js=es: TypeScript output is es-modules's", core.Globals.nullPos);
-		// (the fields' names: the program's whole, which modules others may import are not)
-		if (modules && Gctx.rawDefined(com, "hxmc.js.minify.fields"))
-			Error.abort("hxmc.js.minify.fields: the bundled output's (hxmc.js=es), not es-modules's: what imports a module reads its fields by their names", core.Globals.nullPos);
 		moduleOrder = new ModuleOrder(this);
 		placement = new StaticsPlacement(this);
 		tsDecls = new TsDeclarations(this);
@@ -206,10 +212,8 @@ class Generator {
 		compiler.Compiler.beforeTypingHook = function(com, actx) {
 			if (prev != null) prev(com, actx);
 			if (!com.platform.match(Js)) return;
-			var mode = core.Define.rawDefinedValueSafe(com.defines, "hxmc.js");
-			if (mode == "") return;
-			if (mode != "es" && mode != "es-modules")
-				core.Error.abort("hxmc.js: unknown mode " + mode + " (es, es-modules)", core.Globals.nullPos);
+			var options = Options.parse(com.defines, com.file, com.debug);
+			if (options == null) return;
 			// (the std's `#if (js_es >= 6)` code, before typing)
 			if (generators.Gctx.getEsVersion(com.defines) < 6)
 				context.Common.defineValue(com, core.Define.JsEs, "6");
@@ -217,16 +221,16 @@ class Generator {
 			// (the runtime, which the generator writes as `$hx`: Runtime)
 			actx.classes.push({pack: ["js"], name: "Hx"});
 			// (-D hxmc.js.hot: the running program's side of a patch, which its classes' constructors and its patches call)
-			if (core.Define.rawDefined(com.defines, "hxmc.js.hot")) actx.classes.push({pack: ["js"], name: "Hot"});
+			if (options.layout.match(Modules(Hot))) actx.classes.push({pack: ["js"], name: "Hot"});
 			// (an enum is a class)
 			core.Define.rawUndefine(com.defines, "js_enums_as_arrays");
 			// (TypeScript: the enum abstracts' values, as typing left them, before DCE removes the fields it inlined)
 			com.callbacks.addAfterTyping(types -> Casts.recordEnums(types));
-			com.jsGen = () -> Generator.generate(context.Common.toGctx(com));
+			com.jsGen = () -> Generator.generate(context.Common.toGctx(com), options);
 		}
 	}
 
-	public static function generate(com:Gctx) {
+	public static function generate(com:Gctx, options:Options) {
 		// (the runtime, js.Hx: no type of the output's, which no pass sees; the generator writes it as `$hx`, Runtime)
 		var runtime:Null<TClass> = null;
 		for (i in 0...com.types.length) switch com.types[i] {
@@ -239,10 +243,9 @@ class Generator {
 		SuperFirst.run(com);
 		filters.ES6Ctors.rewriteCtors(com);
 		// (-D hxmc.js.hot: a patch of the program running too, HotGenerator)
-		var c = Gctx.rawDefined(com, "hxmc.js.hot") ? new HotGenerator(com) : new Generator(com);
+		var c = options.layout.match(Modules(Hot)) ? new HotGenerator(com, options) : new Generator(com, options);
 		c.runtimeClass = runtime;
 		c.runtime = new Runtime(runtime);
-		if (com.debug || Gctx.defined(com, core.Define.JsSourceMap) || Gctx.defined(com, core.Define.SourceMap)) c.maps = true;
 		inline function phase(name:String, f:Void->Void) {
 			var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", name]);
 			f();
@@ -647,18 +650,14 @@ class Generator {
 		return r;
 	}
 
-
-	// (--debug, -D js-source-map, -D source-map) the files' source maps, beside them (`=inline`: in them): each file's
-	// own (OutFile.smap), its printers' (they print in parallel)
-	var maps = false;
-
-	// each file's source map, for the text printed next
-	function newMaps() for (f in files) f.smap = maps ? new SourceMap() : null;
+	// each file's source map, for the text printed next (Options.sourceMaps: beside them, or in them), its printers' (they
+	// print in parallel)
+	function newMaps() for (f in files) f.smap = options.sourceMaps != null ? new SourceMap() : null;
 
 	// a file's text without the source map's markers, and its map's JSON (of the file's name; null: none)
 	function finish(text:String, smap:Null<SourceMap>):{code:String, json:Null<String->String>} {
 		if (smap == null) return {code: text, json: null};
-		var r = smap.finish(text, Gctx.defined(com, core.Define.SourceMapContent));
+		var r = smap.finish(text, options.sourceMaps.content);
 		return {code: r.code, json: r.json};
 	}
 
@@ -673,7 +672,7 @@ class Generator {
 			return;
 		}
 		var json = r.json(file);
-		var url = if (Gctx.definedValueSafe(com, core.Define.SourceMap) == "inline")
+		var url = if (options.sourceMaps.embedded)
 			"data:application/json;charset=utf-8;base64," + haxe.crypto.Base64.encode(haxe.io.Bytes.ofString(json))
 		else {
 			sys.io.File.saveContent(path + ".map", json);
@@ -807,12 +806,12 @@ class Generator {
 	// f of each, on the compiler's pool: but with -D disable-parallelism (-D hxmc.js.parallel: even then) or
 	// -D hxmc.js.serial, one after the other
 	function parallel<A>(l:Array<A>, f:A->Void) {
-		if (l.length < 2 || Gctx.rawDefined(com, "hxmc.js.serial")) {
+		if (l.length < 2 || options.scheduling == Serial) {
 			for (x in l) f(x);
 			return;
 		}
 		var was = context.Parallel.enable;
-		if (Gctx.rawDefined(com, "hxmc.js.parallel")) context.Parallel.enable = true;
+		if (options.scheduling == Parallel) context.Parallel.enable = true;
 		try {
 			context.Parallel.runWithPool(com.pool, pool -> {
 				context.Parallel.ParallelArray.iter(pool, f, l);
@@ -830,9 +829,10 @@ class Generator {
 	// each used, in that order (replay).
 	function lowerAll() {
 		// (properties as JavaScript's, but with -D hxmc.js.properties=off; not TypeScript's)
-		propsOn = Gctx.definedValueSafe(com, "hxmc.js.properties") != "off";
+		propsOn = options.properties != null;
 		// (-D hxmc.js.minify.fields: what the lowering tells of the fields, FieldNames)
-		if (fieldNames == null && Gctx.rawDefined(com, "hxmc.js.minify.fields")) fieldNames = new FieldNames(com, runtimeSource());
+		if (fieldNames == null && bundling != null && bundling.fieldNames != null)
+			fieldNames = new FieldNames(com, runtimeSource(), bundling.fieldNames.debug);
 		var units:Array<Lowering> = [];
 		inline function unit(file:Int, run:Lowering->Void) units.push(new Lowering(this, file, run));
 		// (the properties' families: from the types, beside the lowerings)
@@ -1195,10 +1195,7 @@ class Generator {
 
 	// (modules) each file's code, assembled as the file being lowered (its names not settled yet: aliases)
 	function assembleModules():Array<Array<St>> {
-		tight = Gctx.definedValueSafe(com, "hxmc.js.minify") != "";
-		prepareFieldNames();
 		splitImports.nameSplitKeys();
-		if (tight) shorten();
 		var docs = [for (f in files) {
 			current = f.id;
 			body(f);
@@ -1280,8 +1277,6 @@ class Generator {
 			item == null ? null : "$hx.types." + item.sym.name;
 		}, rtValues, runtimeField, tight);
 		var written = new Map<String, Bool>();
-		var hashLength = Std.parseInt(Gctx.definedValueSafe(com, "hxmc.js.hash_length"));
-		if (hashLength == null) hashLength = 8;
 		// (the modules, in parallel)
 		var head = header();
 		var mods = [for (f in files) if (f.id != 0 && f.path != null && (hasValue(f) || tsOut)) f];
@@ -1566,15 +1561,13 @@ class Generator {
 		}
 		var dir = Path.directory(com.file);
 		if (dir != "") sys.FileSystem.createDirectory(dir);
-		var hashLength = Std.parseInt(Gctx.definedValueSafe(com, "hxmc.js.hash_length"));
-		if (hashLength == null) hashLength = 8;
+		var hashLength = bundling.hashLength;
 		var written = new Map<String, Bool>();
-		var minify = Gctx.definedValueSafe(com, "hxmc.js.minify");
 		// (-D hxmc.js.minify: the output minified; =aside: also `<output>.min.js`, its splits `<name>_<hash>.min.js`)
-		var passes = minify == "aside" ? [false, true] : [minify != ""];
+		var passes = bundling.minify == Aside ? [false, true] : [bundling.minify == On];
 		timed("fields", prepareFieldNames);
 		for (min in passes) {
-			var suffix = min && minify == "aside" ? ".min.js" : ".js";
+			var suffix = min && bundling.minify == Aside ? ".min.js" : ".js";
 			if (min) timed("shorten", shorten);
 			tight = min;
 			splitImports.nameSplitKeys();
@@ -1611,7 +1604,7 @@ class Generator {
 				save(suffix == ".js" ? com.file : Path.withoutExtension(com.file) + suffix, main, files[0].smap);
 			});
 		}
-		if (Gctx.rawDefined(com, "dts")) tsDecls.writeDts();
+		if (bundling.dts) tsDecls.writeDts();
 		if (splits.hasSplits()) prune(dir, written);
 	}
 
@@ -1628,9 +1621,10 @@ class Generator {
 	function prepareFieldNames() {
 		if (fieldNames == null || fieldsFinished) return;
 		fieldsFinished = true;
-		fieldsDebug = Gctx.definedValueSafe(com, "hxmc.js.minify.fields") == "debug";
+		var o = bundling.fieldNames;
+		fieldsDebug = o.debug;
 		fieldNames.finish();
-		if (Gctx.rawDefined(com, "hxmc.js.minify.fields_report")) Sys.println(fieldNames.report(Gctx.definedValueSafe(com, "hxmc.js.minify.fields_report") == "names"));
+		if (o.report != null) Sys.println(fieldNames.report(o.report.names));
 	}
 
 	public function fieldName(name:String, ns:Ns):String {
@@ -1770,8 +1764,8 @@ class Generator {
 		var values = new Map<String, String>();
 		if (splits.hasSplits()) {
 			values.set("files", splitImports.splitTable(f -> f.file));
-			var base = Gctx.definedValueSafe(com, "hxmc.js.chunk_base");
-			if (base == "")
+			var base = bundling.chunkBase;
+			if (base == null)
 				base = "typeof document != \"undefined\" && document.currentScript && document.currentScript.src || typeof __filename != \"undefined\" && require(\"url\").pathToFileURL(__filename).href || (/(?:https?|file):\\/\\/[^\\s)]*?(?=:\\d+:\\d+)/.exec(new Error().stack) || [\"\"])[0]";
 			values.set("base", base);
 		}

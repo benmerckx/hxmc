@@ -255,7 +255,7 @@ class StaticsPlacement {
 				gen.lateInits.push(s);
 		}
 		gen.current = 0;
-		if (Gctx.rawDefined(gen.com, "hxmc.js.order_report")) {
+		if (gen.options.orderReport) {
 			for (item in gen.items) {
 				if (!item.initInBody) Sys.println("es: " + item.path + ".__init__ after the types");
 				for (f in item.statics) if (!item.inBody.get(f))
