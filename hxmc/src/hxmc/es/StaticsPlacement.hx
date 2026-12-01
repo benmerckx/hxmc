@@ -90,7 +90,7 @@ class StaticsPlacement {
 			if (gen.splitCalls.exists(e)) return;
 			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
 			// object's class)
-			if (gen.tsOut && inFn > 0) switch e.eexpr {
+			if (gen.ts != null && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
 					var a = Casts.enumOfValue(e.etype);
 					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
@@ -144,8 +144,8 @@ class StaticsPlacement {
 			var other = gen.items[i];
 			// (modules: another file's, which runs before; bundled: a file loaded before)
 			if (other.file != item.file) {
-				if (!gen.modules) continue;
-				var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
+				if (gen.modules == null) continue;
+				var a = gen.modules.finished.get(other.file), b = gen.modules.finished.get(item.file);
 				if (a == null || b == null || a >= b) return false;
 				continue;
 			}
@@ -161,7 +161,7 @@ class StaticsPlacement {
 		var out = [];
 		for (i in reached.get(e).keys()) if (i != item.index) {
 			var other = gen.items[i];
-			var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
+			var a = gen.modules.finished.get(other.file), b = gen.modules.finished.get(item.file);
 			if (other.file != item.file ? (a == null || b == null || a >= b) : (i > item.index || !other.initInBody || Lambda.exists(other.statics, f -> !other.inBody.get(f))))
 				out.push(other.path + (other.file != item.file ? (a == null ? " (not run)" : " (runs after)") : (i > item.index ? " (declared after)" : " (not ready)")));
 		}
@@ -176,7 +176,7 @@ class StaticsPlacement {
 			if (i == item.index) continue;
 			var other = gen.items[i];
 			if (other.file != item.file) {
-				var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
+				var a = gen.modules.finished.get(other.file), b = gen.modules.finished.get(item.file);
 				if (a == null || b == null || a >= b) return false;
 				continue;
 			}
@@ -213,16 +213,16 @@ class StaticsPlacement {
 				// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
 				item.initInBody = init == null || (!Generator.hasRaw(init) && ready(item, init));
 				// (modules: one that cannot run as its module does runs in the entry, before the main code)
-				if (gen.modules && init != null && !item.initInBody) item.initLate = !ready(item, init);
+				if (gen.modules != null && init != null && !item.initInBody) item.initLate = !ready(item, init);
 				// (bundled: the statics after one that waits, wait too, in their order; modules: each is lazy or not)
-				var deferred = !item.initInBody && !gen.modules;
+				var deferred = !item.initInBody && gen.modules == null;
 				for (f in item.statics) {
 					// (a function: runs nothing, in the class, as Genjs has it; one without a value: declared, before `__init__`)
 					if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) {
 						item.inBody.set(f, true);
 						continue;
 					}
-					if (gen.modules) {
+					if (gen.modules != null) {
 						item.inBody.set(f, ready(item, f.cfExpr));
 						continue;
 					}
@@ -230,7 +230,7 @@ class StaticsPlacement {
 					item.inBody.set(f, !deferred);
 				}
 			}
-			if (!gen.modules) 			for (item in gen.items) {
+			if (gen.modules == null) 			for (item in gen.items) {
 				var c = item.cls;
 				var init = c == null ? null : (c.clInit == null ? null : c.clInit.cfExpr);
 				if (init != null && !item.initInBody) for (i in reached.get(init).keys()) if (!tainted.exists(i)) {
@@ -241,25 +241,25 @@ class StaticsPlacement {
 		}
 		// (modules: a static that waits only for its file's classes (a class after its own) assigned after them, in order;
 		// lazy otherwise)
-		if (gen.modules) for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
+		if (gen.modules != null) for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
 			item.atEnd.set(f, true);
 		// (modules: the `__init__`s that run in the entry, lowered as its code)
-		if (gen.modules) for (item in gen.items) if (item.initLate) {
+		if (gen.modules != null) for (item in gen.items) if (item.initLate) {
 			gen.current = 0;
 			var init = item.cls.clInit.cfExpr;
-			gen.lateInits.push(st(SComment(item.path + ".__init__")));
+			gen.modules.lateInits.push(st(SComment(item.path + ".__init__")));
 			for (s in Generator.initStatements(gen.lowerNow(lower -> {
 				lower.prepare(init);
 				lower.statements(init);
 			}, true)))
-				gen.lateInits.push(s);
+				gen.modules.lateInits.push(s);
 		}
 		gen.current = 0;
 		if (gen.options.orderReport) {
 			for (item in gen.items) {
 				if (!item.initInBody) Sys.println("es: " + item.path + ".__init__ after the types");
 				for (f in item.statics) if (!item.inBody.get(f))
-					Sys.println("es: " + item.path + "." + f.cfName + (!gen.modules ? " after the types" : (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")"));
+					Sys.println("es: " + item.path + "." + f.cfName + (gen.modules == null ? " after the types" : (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")"));
 			}
 		}
 	}

@@ -82,7 +82,7 @@ class Accessors {
 			switch members[i] {
 				case MMethod(_, fn, isStatic, MkMethod) if (!fam.keeps(getter)):
 					// (TypeScript: a setter returns nothing)
-					var f = getter || !gen.tsOut ? fn : withBody(fn, voidReturns(fn.body));
+					var f = getter || gen.ts == null ? fn : withBody(fn, voidReturns(fn.body));
 					out.push(Generator.prot(fam.property, MMethod(Generator.fieldKey(fam.property.cfName, isStatic ? Generator.sns(c) : Generator.ins(c)), f, isStatic, getter ? MkGet : MkSet)));
 				case m:
 					out.push(m);

@@ -88,7 +88,7 @@ class OutFile {
 	public var deps:Array<Int> = [];
 	// the source map of its text (Generator.newMaps)
 	public var smap:Null<SourceMap> = null;
-	// (modules) the names it has for the bindings it imports where its own are theirs; the names it has (Generator.aliases)
+	// (modules) the names it has for the bindings it imports where its own are theirs; the names it has (ModuleWriter.aliases)
 	public final alias = new Map<Sym, String>();
 	public var taken:Null<Map<String, Bool>> = null;
 
@@ -99,19 +99,16 @@ class OutFile {
 }
 
 // hxmc's JavaScript generator (docs/js.md), beside the port's (Genjs), for a program compiled with --js and
-// -D hxmc.js=<mode>:
+// -D hxmc.js=<mode> (Options):
 //   es          a main file, and a file per split point (js.Bundle.split, hxmc/portable/js/Bundle.hx), loaded when the
-//               split is called
-//   es-modules  an ES module per Haxe module
-// A generator a macro sets (haxe.macro.Compiler.setCustomJSGenerator) comes after, and replaces it.
+//               split is called (Bundler)
+//   es-modules  an ES module per Haxe module (ModuleWriter; -D hxmc.js.hot: HotWriter)
+// in JavaScript, or TypeScript with an output named `.ts` (TypeScript). A generator a macro sets
+// (haxe.macro.Compiler.setCustomJSGenerator) comes after, and replaces it.
 //
-// The bundled output (-D hxmc.js=es): the program in one file, and a file per split (js.Bundle.split).
-//
-// The main file is a classic script as much as a module (`"use strict";` and a block, so nothing is a global): a
-// page may load it either way. A split's file is a module whose default export takes the bindings it uses from
-// the files loaded before it (by name: `$hx.scope`), defines its types, adds those later files use to the scope
-// and returns its initializers; `$hx.load(name)` loads it once (js.Bundle.import, relative to js.Bundle.base or
-// the main file).
+// What every output has is here: the types collected, their code lowered (Lower, in parallel), what it uses replayed,
+// each file's declarations assembled (body) and printed. The layout decides which file a type is in, the names, and
+// what is written; TypeScript adds its types and casts.
 //
 // Classes are classes with their statics in their bodies, where the code that initializes them can run there (the
 // types it reaches are declared and initialized before); the others, and the `__init__`s that cannot run in a
@@ -131,6 +128,8 @@ class Generator {
 	final moduleFieldOwner = new Map<String, Item>();
 	final globals = new Map<String, Sym>();
 	final rtUsed = new Map<String, Bool>();
+	// the files that use the runtime
+	final rtFiles = new Map<Int, Bool>();
 	final refs = new Map<String, Bool>();
 	final rawWords = new Map<String, Bool>();
 	final localNames = new Map<String, Bool>();
@@ -145,25 +144,14 @@ class Generator {
 	var current = 0;
 	// what the generator is asked to do (Options)
 	final options:Options;
-	// (bundled: its options; null for es-modules)
-	final bundling:Null<Bundling>;
-	// -D hxmc.js=es-modules: an ES module per Haxe module (else the bundled output)
-	final modules:Bool;
-	final moduleFiles = new Map<String, Int>();
-	// (modules: the order in which the files run, simulated; the files that use the runtime)
-	final finished = new Map<Int, Int>();
-	final rtFiles = new Map<Int, Bool>();
-	// (modules) the `__init__`s the entry runs
-	final lateInits:Array<St> = [];
-	// TypeScript (es-modules, an output named `.ts`): the files are `.ts`, with types (Ts)
-	final tsOut:Bool;
+	// the layout: bundled (-D hxmc.js=es), or modules (-D hxmc.js=es-modules); one of them
+	final bundler:Null<Bundler>;
+	final modules:Null<ModuleWriter>;
+	// (TypeScript: an output named `.ts`, es-modules)
+	final ts:Null<TypeScript>;
 	final ext:String;
-	// (modules) the files' order (ModuleOrder)
-	final moduleOrder:ModuleOrder;
 	// where the statics go (StaticsPlacement)
 	final placement:StaticsPlacement;
-	// (TypeScript) the declarations (TsDeclarations)
-	final tsDecls:TsDeclarations;
 	// the properties as accessors (Accessors)
 	final accessors:Accessors;
 	// the splits' loading (SplitImports)
@@ -173,21 +161,21 @@ class Generator {
 		this.com = com;
 		this.options = options;
 		splits = new Splits(com);
-		bundling = switch options.layout {
-			case Bundled(b): b;
-			case Modules(_): null;
+		for (c in splits.chunks) files.push(new OutFile(files.length, c));
+		switch options.layout {
+			case Bundled(b):
+				bundler = new Bundler(this, b);
+				modules = null;
+				ts = null;
+			case Modules(kind):
+				bundler = null;
+				modules = kind == Hot ? new HotWriter(this) : new ModuleWriter(this);
+				ts = kind == Ts ? new TypeScript(this) : null;
 		}
-		modules = bundling == null;
-		tsOut = options.layout.match(Modules(Ts));
-		ext = tsOut ? ".ts" : ".js";
-		moduleOrder = new ModuleOrder(this);
+		ext = ts != null ? ".ts" : ".js";
 		placement = new StaticsPlacement(this);
-		tsDecls = new TsDeclarations(this);
 		accessors = new Accessors(this);
 		splitImports = new SplitImports(this);
-		for (c in splits.chunks) files.push(new OutFile(files.length, c));
-		// (modules: the entry is the main module's file, when they have one path)
-		if (modules) files[0].path = Path.withoutDirectory(com.file);
 		for (s in splits.splits) {
 			splitCalls.set(s.call, s);
 			if (!splitKeys.exists(s.name)) splitKeys.set(s.name, new Sym(SRuntime, Printer.quote(s.name)));
@@ -242,8 +230,7 @@ class Generator {
 		}
 		SuperFirst.run(com);
 		filters.ES6Ctors.rewriteCtors(com);
-		// (-D hxmc.js.hot: a patch of the program running too, HotGenerator)
-		var c = options.layout.match(Modules(Hot)) ? new HotGenerator(com, options) : new Generator(com, options);
+		var c = new Generator(com, options);
 		c.runtimeClass = runtime;
 		c.runtime = new Runtime(runtime);
 		inline function phase(name:String, f:Void->Void) {
@@ -253,15 +240,11 @@ class Generator {
 		}
 		phase("collect", () -> {
 			c.collect();
-			if (c.modules) {
-				c.moduleOrder.entryClash();
-				c.moduleOrder.breakCycles();
-				c.collectAbstracts();
-			}
+			if (c.modules != null) c.modules.collected();
 		});
 		phase("lower", () -> c.lowerAll());
 		phase("place", () -> {
-			if (c.modules) c.moduleOrder.order();
+			if (c.modules != null) c.modules.order.order();
 			c.placement.place();
 			c.name();
 		});
@@ -355,10 +338,7 @@ class Generator {
 			case TClassDecl({clKind: KGenericInstance(c, _)}): c.clModule;
 			case _: tInfos(t).mtModule;
 		}
-		if (modules) item.file = moduleFile(m.mPath) else if (splits.hasSplits()) {
-			var info = splits.info(t);
-			if (info != null && info.chunk != null) item.file = info.chunk.id;
-		}
+		item.file = modules != null ? modules.moduleFile(m.mPath) : bundler.fileOf(t);
 		items.push(item);
 		files[item.file].items.push(item);
 		byPath.set(dot(tPath(t)), item);
@@ -374,8 +354,7 @@ class Generator {
 
 	// a binding of file `file` the file being lowered uses
 	function use(s:Sym, file:Int):Ex {
-		useCount.set(s, (useCount.exists(s) ? useCount.get(s) : 0) + 1);
-		if (scope != null) scope.uses.set(s, true);
+		if (bundler != null) bundler.used(s);
 		if (file != current) files[current].needs.set(s, file);
 		return ex(EId(s));
 	}
@@ -383,7 +362,7 @@ class Generator {
 	public function type(t:ModuleType, p:Pos):Ex {
 		switch t {
 			case TClassDecl(c) if (isRequire(c)):
-				return use(requires.get(dot(c.clPath)).sym, modules ? -1 : 0);
+				return use(requires.get(dot(c.clPath)).sym, modules != null ? -1 : 0);
 			// (an extern of a class the program has, by its @:native path: that class)
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				var item = byPath.get(dot(c.clPath));
@@ -453,28 +432,8 @@ class Generator {
 	// (`$hx.<name>`, of a binding of its own)
 	static function rtEx(name:String):Ex return ex(EMember(ex(EId(new Sym(SGlobal, "$hx"))), name));
 
-	// (TypeScript: a binding of its own, which TypeScript narrows `x[index]` by, imported from the runtime)
-	final enumIndex = new Sym(SLocal, "index");
-	final indexFiles = new Map<Int, Bool>();
-
-	// an enum value's index's key
-	public function index():Ex {
-		if (!tsOut) return rt("index");
-		rtUsed.set("index", true);
-		rtFiles.set(current, true);
-		indexFiles.set(current, true);
-		return ex(EId(enumIndex));
-	}
-
-	// (TypeScript) Haxe's `EnumValue`, the base of an enum's values' types, imported from the runtime as a type
-	final enumValueType = new Sym(SLocal, "EnumValue");
-	final enumValueFiles = new Map<Int, Bool>();
-
-	// (code names it: TypeNames.enumValue, which its file's imports take)
-	function enumValueRef(names:TypeNames):String {
-		names.enumValue = true;
-		return enumValueType.name;
-	}
+	// an enum value's index's key (TypeScript: a binding of its own)
+	public function index():Ex return ts != null ? ts.index() : rt("index");
 
 	function global(name:String):Sym {
 		var s = globals.get(name);
@@ -568,7 +527,7 @@ class Generator {
 			item != null ? ex(EId(item.sym)) : pathEx(name, null);
 		case RModuleField(m, f): ex(EId(moduleFields.get(moduleFieldKey(m, f))), p);
 		case RSplitKey(name): ex(EId(splitKeys.get(name)));
-		case RIndex: ex(EId(enumIndex));
+		case RIndex: ex(EId(ts.enumIndex));
 		case RAbstract(a): ex(EId(abstractTypes.get(a).sym), p);
 	}
 
@@ -577,10 +536,10 @@ class Generator {
 		var was = current;
 		for (x in u.uses) switch x {
 			case UScope(log):
-				enterScope();
+				if (bundler != null) bundler.enterScope();
 				if (log != null) log.replay(fieldNames);
 			case UDeclare(s):
-				declare(s);
+				if (bundler != null) bundler.declare(s);
 			case UType(t, p, file):
 				current = file;
 				type(t, p);
@@ -628,8 +587,7 @@ class Generator {
 			case USplitDone(split, caller):
 				// (what the split's code uses of the runtime, of npm modules (@:jsRequire): imported by the caller too)
 				if (rtFiles.exists(split)) rtFiles.set(caller, true);
-				if (indexFiles.exists(split)) indexFiles.set(caller, true);
-				if (enumValueFiles.exists(split)) enumValueFiles.set(caller, true);
+				if (ts != null) ts.splitDone(split, caller);
 				for (s => from in files[split].needs) if (from < 0) files[caller].needs.set(s, from);
 			case ULocals(names, file):
 				for (n in names) {
@@ -688,8 +646,8 @@ class Generator {
 	function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
 		var p = new Printer(tight);
 		if (names == null) names = f.names;
-		if (tsOut) p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), props);
-		if (modules) p.splitImport = id -> splitImports.splitImport(f.id, id);
+		if (ts != null) ts.printer(p, f, names);
+		if (modules != null) modules.printer(p, f);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
@@ -713,7 +671,7 @@ class Generator {
 					from: i,
 					to: j,
 					smap: f.smap == null ? null : f.smap.child(),
-					names: tsOut ? new TypeNames() : null
+					names: ts != null ? new TypeNames() : null
 				});
 				i = j;
 			}
@@ -731,52 +689,6 @@ class Generator {
 			if (parts[k].names != null) parts[k].names.addTo(parts[k].f.names);
 		}
 		return [for (b in out) b.toString()];
-	}
-
-	// (TypeScript) std's externs of what TypeScript's lib declares alike (es2022), by name
-	// (not the buffers: a view's `buffer` is TypeScript's `ArrayBufferLike`, which Haxe's ArrayBuffer would not take)
-	static final TS_LIB = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
-		"Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
-
-	// (TypeScript) a type's name in file f (null: none, `any`), imported as a type where it is another's (`names`)
-	function typeRef(f:OutFile, names:TypeNames, t:ModuleType):Null<String> {
-		switch t {
-			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
-				// (an extern of a class the program has, by its @:native path: that class)
-				var item = byPath.get(dot(c.clPath));
-				if (item != null) return typeUse(f, names, item);
-				// (std's extern of a class TypeScript's lib declares: that one)
-				var p = Genjs.getGeneratedClassPath(c);
-				// (over an ArrayBuffer, as Haxe has it: TypeScript's (5.7) are generic, `ArrayBufferLike` by default, which a `Blob` does not take)
-				return p.pack.length == 0 && TS_LIB.contains(p.name) && StringTools.startsWith(dot(c.clModule.mPath), "js.lib.") ? p.name + "<ArrayBuffer>" : null;
-			case TAbstractDecl({aPath: {pack: [], name: "EnumValue"}}):
-				return enumValueRef(names);
-			// (an abstract: its type, its module's, imported as a type where it is another's)
-			case TAbstractDecl(a) if (Casts.branded(a)):
-				var x = abstractTypes.get(a);
-				if (x == null) return null;
-				return typeName(f, names, x.sym, x.file) + (abstractClasses.exists(a) ? ".Self" : "");
-			case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_):
-				return null;
-			case _:
-		}
-		var item = byPath.get(dot(tPath(t)));
-		return item == null ? null : typeUse(f, names, item);
-	}
-
-	function typeUse(f:OutFile, names:TypeNames, item:Item):String return typeName(f, names, item.sym, item.file);
-
-	// (TypeScript) a binding's name as a type in file f: as the file has it (its own, imported as a value, aliased), else
-	// imported as a type; by its module (`import("../a/B.ts").B`) where the file has the name or another export does
-	function typeName(f:OutFile, names:TypeNames, s:Sym, file:Int):String {
-		if (file == f.id) return s.name;
-		var a = f.alias.get(s);
-		if (a != null) return a;
-		if (!f.needs.exists(s) && f.taken != null && files[file].path != null
-			&& (f.taken.exists(s.name) || (exportCount != null && exportCount.exists(s.name) && exportCount.get(s.name) > 1)))
-			return "import(" + Printer.quote(rel(f.path, files[file].path)) + ")." + s.name;
-		names.needs.set(s, file);
-		return s.name;
 	}
 
 	public function refer(path:String):Void refs.set(path, true);
@@ -831,8 +743,8 @@ class Generator {
 		// (properties as JavaScript's, but with -D hxmc.js.properties=off; not TypeScript's)
 		propsOn = options.properties != null;
 		// (-D hxmc.js.minify.fields: what the lowering tells of the fields, FieldNames)
-		if (fieldNames == null && bundling != null && bundling.fieldNames != null)
-			fieldNames = new FieldNames(com, runtimeSource(), bundling.fieldNames.debug);
+		if (fieldNames == null && bundler != null && bundler.options.fieldNames != null)
+			fieldNames = new FieldNames(com, runtimeSource(), bundler.options.fieldNames.debug);
 		var units:Array<Lowering> = [];
 		inline function unit(file:Int, run:Lowering->Void) units.push(new Lowering(this, file, run));
 		// (the properties' families: from the types, beside the lowerings)
@@ -853,7 +765,7 @@ class Generator {
 			u.done(lower);
 		});
 		// (a split's initializers: functions of their captures, in its file; modules: none, its code is where it is called)
-		if (!modules) for (f in files) if (isSplit(f)) unit(f.id, u -> for (s in f.chunk.splits) {
+		if (bundler != null) for (f in files) if (isSplit(f)) unit(f.id, u -> for (s in f.chunk.splits) {
 			var lower = u.lower();
 			var fn:TFunc = {
 				tfArgs: haxe.ds.Vector.fromArrayCopy([for (v in s.captures) {variable: v, defaultValue: (null : TExpr)}]),
@@ -912,44 +824,8 @@ class Generator {
 	// a method's function; TypeScript: one of several signatures (@:overload) takes and returns anything
 	function methodFn(lower:Lower, f:TClassField, fn:TFunc, e:TExpr):Fn {
 		var l = lower.func(fn, false, e.epos, f.cfType, f.cfParams);
-		if (tsOut && (f.cfOverloads.length > 0 || Meta.has(Meta.Overload, f.cfMeta) || f.cfName == "_hx_constructor")) widen(l);
+		if (ts != null) ts.method(f, l);
 		return l;
-	}
-
-	// (TypeScript) an abstract's method: its `this` taken as the abstract, as its callers have it, its code's the underlying
-	// type, as Haxe has it (`m(self: A) { let this1: V = (self as any); ... }`)
-	static function abstractThis(c:TClass, f:TClassField, l:Fn) {
-		var a = switch c.clKind {
-			case KAbstractImpl(a): a;
-			case _: return;
-		}
-		// (a generic abstract's: its type parameters, a function's own, which its implementation's statics name)
-		if (a.aParams.length > 0) {
-			var own = l.tparams == null ? [] : l.tparams.toArray();
-			var all = [for (p in a.aParams) if (!Lambda.exists(own, x -> x.ttpName == p.ttpName)) p].concat(own);
-			l.tparams = haxe.ds.Vector.fromArrayCopy(all);
-		}
-		if (!hasClassFieldFlag(f, CfImpl) || hasClassFieldFlag(f, CfAbstractConstructor) || l.params.length == 0 || !Casts.branded(a)) return;
-		var p0 = l.params[0];
-		var self = new Sym(SLocal, p0.hint + "$");
-		self.type = TAbstract(a, haxe.ds.Vector.fromArrayCopy([for (p in a.aParams) p.ttpType]));
-		l.params[0] = self;
-		l.body.unshift(st(SVar(VLet, [{name: p0, init: p0.type != null ? ex(EReinterpret(ex(EId(self)), p0.type)) : ex(EAs(ex(EId(self))))}])));
-	}
-
-	// (TypeScript) a function of any arguments, returning anything: one of several signatures, a constructor in two
-	// steps (filters.ES6Ctors: `_hx_constructor` and the constructor that calls it, which a subclass calls without its
-	// arguments)
-	static function widen(l:Fn) {
-		for (p in l.params) p.type = TDynamic(null);
-		if (l.ret != null) l.ret = TDynamic(null);
-		l.optFrom = 0;
-	}
-
-	// (TypeScript) the first optional argument of a signature, nothing required after it
-	static function optFrom(s:TSignature):Null<Int> {
-		for (i in 0...s.args.length) if (s.args[i].optional) return i;
-		return null;
 	}
 
 	// (TypeScript) a variable only its class's constructor writes (Properties.readonlyVar): `readonly`
@@ -969,20 +845,14 @@ class Generator {
 		if (hasClassFlag(c, CInterface)) return {name: item.sym, superClass: null, members: members};
 		lower.cls = c;
 		// (TypeScript: its variables declared, its abstract methods)
-		if (tsOut) for (f in c.clFields) switch f.cfKind {
-			case Var(_) if (isPhysicalField(f)):
-				member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, ins(c)), f.cfType, false))), f);
-			case Method(_) if (f.cfExpr == null && hasClassFlag(c, CAbstract)):
-				member(prot(f, MAbstract(fieldKey(f.cfName, ins(c)), f.cfType, f.cfParams)));
-			case _:
-		}
+		if (ts != null) ts.declarations(c, member);
 		switch c.clConstructor == null ? null : c.clConstructor.cfExpr {
 			case e = {eexpr: TFunction(f)}:
 				lower.prepare(e);
 				lower.ctorOf = c;
 				var l = lower.func(f, false, e.epos, c.clConstructor.cfType);
 				lower.ctorOf = null;
-				if (tsOut && Lambda.exists(c.clFields, x -> x.cfName == "_hx_constructor")) widen(l);
+				if (ts != null) ts.constructor(c, l);
 				member(MMethod(KName("constructor"), l, false, MkConstructor));
 			case _:
 		}
@@ -996,18 +866,18 @@ class Generator {
 			case [Method(_), e = {eexpr: TFunction(fn)}]:
 				lower.prepare(e);
 				var l = methodFn(lower, f, fn, e);
-				if (tsOut) abstractThis(c, f, l);
-				member(prot(f, MMethod(fieldKey(Lower.staticName(modules, c, f), sns(c)), l, true, MkMethod)), f);
+				if (ts != null) ts.staticMethod(c, f, l);
+				member(prot(f, MMethod(fieldKey(Lower.staticName(modules != null, c, f), sns(c)), l, true, MkMethod)), f);
 			// (Type.getClassFields: a variable without a value is a field too)
 			case [Var(_), null] if (u.feature("Type.getClassFields") && isPhysicalField(f)):
 				item.statics.push(f);
 				item.values.set(f, ex(ENull));
 			// (TypeScript: declared, as Haxe has it)
-			case [Var(_), null] if (tsOut && isPhysicalField(f)):
-				member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, sns(c)), f.cfType, true))), f);
+			case [Var(_), null] if (ts != null && isPhysicalField(f)):
+				member(ts.staticDeclaration(c, f), f);
 			case [_, null]:
 			case [_, {eexpr: TConst(TNull)}] if (!u.feature("Type.getClassFields")):
-				if (tsOut && isPhysicalField(f)) member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, sns(c)), f.cfType, true))), f);
+				if (ts != null && isPhysicalField(f)) member(ts.staticDeclaration(c, f), f);
 			case [_, e]:
 				lower.prepare(e);
 				item.statics.push(f);
@@ -1028,7 +898,7 @@ class Generator {
 			tparams: c.clParams,
 			superArgs: c.clSuper == null ? null : c.clSuper.params.toArray(),
 			isAbstract: hasClassFlag(c, CAbstract),
-			interfaces: tsOut ? [for (i in c.clImplements) TInst(i.cls, i.params)] : null
+			interfaces: ts != null ? [for (i in c.clImplements) TInst(i.cls, i.params)] : null
 		};
 	}
 
@@ -1039,171 +909,7 @@ class Generator {
 	var propsOn = false;
 
 
-	// ------------------------------------------------------------------ modules: the files, their order
-
-	// the file of a Haxe module (modules)
-	function moduleFile(p:GlobalTypePath):Int {
-		var k = dot(p);
-		var i = moduleFiles.get(k);
-		if (i == null) {
-			if (p.pack.concat([p.name + ext]).join("/") == files[0].path) {
-				moduleFiles.set(k, 0);
-				return 0;
-			}
-			i = files.length;
-			var f = new OutFile(i, null);
-			f.path = p.pack.concat([p.name + ext]).join("/");
-			files.push(f);
-			moduleFiles.set(k, i);
-		}
-		return i;
-	}
-
-	// whether a file defines anything (an interface without a value does not)
-	function hasValue(f:OutFile):Bool {
-		if (barrelMembers.exists(f.id)) return true;
-		for (item in f.items) switch item.t {
-			case TClassDecl(c) if (hasClassFlag(c, CInterface) && !runtimeInterfaces):
-			case _: return true;
-		}
-		// (an enum abstract's values' object)
-		for (a in enumObjects) if (abstractTypes.get(a).file == f.id) return true;
-		return false;
-	}
-
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
-
-	// (modules) a cycle of files where one's class extends another's (`Ast`'s `NodeDefault`, extended by classes of
-	// `AstGenerated` and `Flow`, which `Ast` imports back) that no order of ES imports runs every super class first in,
-	// as whichever file starts first starts the others while it has not run (late: the files that ran too early). Its files import each other through a file
-	// of their own instead, `_cycle<n>`, which re-exports them in the order their classes extend each other (super
-	// classes first): every file imports the cycle's, and what its own code runs at load time is all that runs then.
-	final barrelOf = new Map<Int, Int>();
-	final barrelMembers = new Map<Int, Array<Int>>();
-
-	// the files f imports, the cycles' files through their cycle's file
-	function barrelDeps(f:OutFile, deps:Array<Int>):Array<Int> {
-		var out = [];
-		for (d in deps) {
-			var b = barrelOf.get(d);
-			var to = b == null || barrelMembers.exists(f.id) ? d : b;
-			if (to != f.id && !out.contains(to)) out.push(to);
-		}
-		return out;
-	}
-
-	// the path of `to` relative to `from`'s directory, for an import
-	static function rel(from:String, to:String):String {
-		var a = Path.directory(from).split("/").filter(s -> s != ""), b = to.split("/");
-		var i = 0;
-		while (i < a.length && i < b.length - 1 && a[i] == b[i]) i++;
-		var up = [for (_ in i...a.length) ".."];
-		var r = up.concat(b.slice(i)).join("/");
-		return up.length == 0 ? "./" + r : r;
-	}
-
-	var RUNTIME(get, never):String;
-
-	inline function get_RUNTIME() return "_hx" + ext;
-
-	static inline final INCLUDE = "_hx_include.js";
-
-	// (an included file's declaration at its top level, in a line of its own)
-	// the names code declares at its top level (a line's start: `var x = …`, `function f() {…}`, `class C {}`)
-	static function topLevelNames(code:String, names:Array<String>):Array<String> {
-		var re = ~/^(?:var|let|const|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
-		var pos = 0;
-		while (re.matchSub(code, pos)) {
-			if (!names.contains(re.matched(1))) names.push(re.matched(1));
-			var m = re.matchedPos();
-			pos = m.pos + m.len;
-		}
-		return names;
-	}
-
-	// (modules) what the included files declare at their top level
-	function includeGlobals():Array<String> {
-		var names = [];
-		if (modules) for (f in com.includeFiles) topLevelNames(sys.io.File.getContent(f.file), names);
-		return names;
-	}
-
-	// a file's imports: the runtime, then what it needs of the files it imports (in their order, all of them: the
-	// order they run in), the @:jsRequire modules
-	function imports(f:OutFile, path:String):String {
-		var b = new StringBuf();
-		function as(s:Sym, n:String) return s.name == n ? n : n + " as " + s.name;
-		var rtNames = rtFiles.exists(f.id) ? ["$hx"] : [];
-		if (indexFiles.exists(f.id)) rtNames.push(as(enumIndex, "index"));
-		if (enumValueFiles.exists(f.id) || f.names.enumValue) rtNames.push((rtNames.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
-		if (rtNames.length > 0)
-			b.add("import " + (rtFiles.exists(f.id) ? "" : "type ") + "{ " + rtNames.join(", ") + " } from " + Printer.quote(rel(path, RUNTIME)) + ";\n");
-		if (barrelMembers.exists(f.id)) {
-			// (a cycle's file: its files' bindings that others import, in the order they run)
-			for (d in f.deps) {
-				var syms = new Map<String, Bool>();
-				for (o in files) for (s => from in o.needs) if (from == d && o.id != d) syms.set(s.name, true);
-				var names = [for (k in syms.keys()) k];
-				names.sort(Reflect.compare);
-				var target = Printer.quote(rel(path, files[d].path));
-				b.add(names.length == 0 ? "import " + target + ";\n" : "export { " + names.join(", ") + " } from " + target + ";\n");
-			}
-			return b.toString();
-		}
-		for (d in f.deps) {
-			var syms = [for (s => from in f.needs) if (from == d || (barrelMembers.exists(d) && barrelOf.get(from) == d)) s];
-			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
-			// (as another of its names where the file has that one: aliases)
-			var names = [for (s in syms) f.alias.exists(s) ? s.name + " as " + f.alias.get(s) : s.name];
-			var target = Printer.quote(rel(path, files[d].path));
-			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
-		}
-		// (TypeScript: the types it names only, which nothing runs)
-		var typeFiles = [];
-		for (s => from in f.names.needs) if (from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
-		typeFiles.sort((a, b) -> Reflect.compare(files[a].path ?? "", files[b].path ?? ""));
-		for (d in typeFiles) {
-			var names = [for (s => from in f.names.needs) if (from == d && !f.needs.exists(s)) s.name];
-			names.sort(Reflect.compare);
-			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, files[d].path)) + ";\n");
-		}
-		// (an ES module's exports: its default export, `"default"`; a named one, `"A"`, and its properties, `"A.B"`; all of
-		// them, wholeModule. A CommonJS module's `module.exports` is its default export)
-		for (r in requires) if (f.needs.exists(r.sym)) {
-			var from = " from " + Printer.quote(r.module) + ";\n";
-			if (r.path == null || r.path == "default") b.add("import " + (r.whole ? "* as " : "") + r.sym.name + from) else {
-				var parts = r.path.split(".");
-				var first = parts.shift();
-				if (parts.length == 0) b.add("import { " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
-					b.add("import { " + first + " as " + r.sym.name + "$" + first + " }" + from);
-					b.add("const " + r.sym.name + " = " + r.sym.name + "$" + first + "." + parts.join(".") + ";\n");
-				}
-			}
-		}
-		return b.toString();
-	}
-
-	// the modules output: a module per Haxe module, the runtime, the splits', the entry (com.file)
-	function writeModules() {
-		var dir = Path.directory(com.file);
-		if (dir != "") sys.FileSystem.createDirectory(dir);
-		var docs = assembleModules();
-		aliases();
-		newMaps();
-		writeOutput(dir, printAll(docs));
-	}
-
-	// (modules) each file's code, assembled as the file being lowered (its names not settled yet: aliases)
-	function assembleModules():Array<Array<St>> {
-		splitImports.nameSplitKeys();
-		var docs = [for (f in files) {
-			current = f.id;
-			body(f);
-		}];
-		current = 0;
-		return docs;
-	}
-
 	// the runtime (js.Hx, Runtime): its fields' values lowered as a class's statics are, printed as the output is (minified
 	// with it); each once. Their lowerings are not replayed: what they name of the program is `$hx`'s, or untyped
 	var runtimeClass:Null<TClass> = null;
@@ -1238,93 +944,6 @@ class Generator {
 		return tight ? "class EnumValue{toString(){return " + call.replace(", ", ",") + "}}" : "class EnumValue {\n\ttoString() {\n\t\treturn " + call + ";\n\t}\n}";
 	}
 
-	// what the runtime's functions take of the build (Runtime.source's values): none
-	function runtimeValues():Null<Map<String, String>> return null;
-
-	// (modules) the files, printed (decls), written: the modules, the runtime, the entry
-	function writeOutput(dir:String, decls:Array<String>) {
-		// (what the printing found the files use (class heads' interfaces): imported too)
-		for (f in files) for (s => from in f.needs) if (from >= 0 && from != f.id && !f.deps.contains(from) && hasValue(files[from])) f.deps.push(from);
-		for (f in files) if (!barrelMembers.exists(f.id)) f.deps = barrelDeps(f, f.deps);
-		// (the types the runtime names) (`{js.Boot}`): registered by their modules in `$hx.types`)
-		if (rtUsed.exists("load")) {
-			rtUsed.remove("load");
-			rtUsed.set("loadModule", true);
-		}
-		var registered = new Map<Int, Bool>();
-		var rtValues = runtimeValues();
-		if (rtValues == null) rtValues = new Map();
-		var rtSource = runtime.source(rtUsed, n -> {
-			var item = byPath.get(n);
-			if (item == null) return null;
-			registered.set(item.index, true);
-			rtFiles.set(item.file, true);
-			rtUsed.set("types", true);
-			"$hx.types." + item.sym.name;
-		}, rtValues, runtimeField, tight);
-		var hasStringRec = byPath.exists("js.Boot") && byPath.get("js.Boot").cls.clStatics.exists("__string_rec");
-		// (EnumValue's toString, below: js.Boot's __string_rec, registered as the runtime's `{js.Boot}`)
-		if (hasStringRec) {
-			var boot = byPath.get("js.Boot");
-			registered.set(boot.index, true);
-			rtFiles.set(boot.file, true);
-			rtUsed.set("types", true);
-		}
-		// (again: with `types`, if registered)
-		if (hasStringRec) rtValues.set("EnumValue", enumValueClass("$hx.types." + byPath.get("js.Boot").sym.name));
-		rtSource = runtime.source(rtUsed, n -> {
-			var item = byPath.get(n);
-			item == null ? null : "$hx.types." + item.sym.name;
-		}, rtValues, runtimeField, tight);
-		var written = new Map<String, Bool>();
-		// (the modules, in parallel)
-		var head = header();
-		var mods = [for (f in files) if (f.id != 0 && f.path != null && (hasValue(f) || tsOut)) f];
-		for (f in mods) sys.FileSystem.createDirectory(Path.directory(Path.join([dir, f.path])));
-		parallel(mods, f -> {
-			var b = new StringBuf();
-			b.add(head);
-			b.add(imports(f, f.path));
-			if (b.length > 0) b.add("\n");
-			b.add(decls[f.id]);
-			for (item in f.items) if (registered.exists(item.index)) b.add("$hx.types." + item.sym.name + " = " + item.sym.name + ";\n");
-			save(Path.join([dir, f.path]), b.toString(), f.smap);
-		});
-		// (no files of splits: a split's code is where it is called, the modules it needs imported there: splitImport)
-		// (the runtime)
-		var rt = new StringBuf();
-		rt.add(header());
-		rt.add(tsOut ? TsDeclarations.runtimeModule(rtSource, rtUsed.exists("index")) : "export " + rtSource);
-		sys.io.File.saveContent(Path.join([dir, RUNTIME]), rt.toString());
-		if (tsOut) tsDecls.externDeclarations(dir);
-		// (the entry: the included files first, as they are, a module the entry imports before anything else)
-		var entry = Path.withoutDirectory(com.file);
-		var b = new StringBuf();
-		b.add(header());
-		if (com.includeFiles.length > 0) {
-			var code = new StringBuf();
-			for (f in com.includeFiles) {
-				var s = sys.io.File.getBytes(f.file).toString();
-				code.add(s);
-				if (!StringTools.endsWith(s, "\n")) code.add("\n");
-			}
-			// (what they declare at their top level, which a module keeps to itself: global, as in Genjs's script)
-			for (n in includeGlobals()) code.add("globalThis." + n + " = " + n + ";\n");
-			sys.io.File.saveContent(Path.join([dir, INCLUDE]), code.toString());
-			b.add("import " + Printer.quote("./" + INCLUDE) + ";\n");
-		}
-		b.add(imports(files[0], entry));
-		b.add("\n");
-		b.add(decls[0]);
-		for (item in files[0].items) if (registered.exists(item.index)) b.add("$hx.types." + item.sym.name + " = " + item.sym.name + ";\n");
-		var p = printer(files[0]);
-		p.statements(lateInits);
-		p.statements(mainCode);
-		b.add(p.toString());
-		save(com.file, b.toString(), files[0].smap);
-		if (splits.hasSplits()) prune(dir, written);
-	}
-
 	// the output's flags, from what the code refers to
 	function flags() {
 		names = refs.exists("js.Boot.__className");
@@ -1335,44 +954,17 @@ class Generator {
 		instanceFields = feature("Type.getInstanceFields");
 	}
 
-	// ------------------------------------------------------------------ abstracts (modules)
+	// ------------------------------------------------------------------ abstracts
 	//
-	// An abstract's implementation is an object of its functions (`export const A = { f(this1, ...) {...}, ... }`), not a
-	// class: its module has, beside it, the abstract as a type of its own of the same name (TypeScript: `export type A`,
-	// abstractTypesOf), one import bringing both. A type of no implementation (its functions inline) is its module's still.
-	// An implementation an object cannot have (#private statics, a static block: lazy statics, @:isVar's) stays a class,
-	// its type `A.Self` (a namespace TypeScript merges with the class).
-
+	// (modules: their implementations as objects, their types; ModuleWriter.collectAbstracts)
 	// the branded abstracts' types: their names' bindings, their files
 	final abstractTypes = new haxe.ds.ObjectMap<TAbstract, {sym:Sym, file:Int}>();
 	final typeOnly:Array<Sym> = [];
 	// (modules) the enum abstracts of no implementation, whose files have their values' objects
 	final enumObjects:Array<TAbstract> = [];
 
-	function collectAbstracts() {
-		for (t in com.types) switch t {
-			case TAbstractDecl(a) if (Casts.branded(a)):
-				var item = a.aImpl == null ? null : byPath.get(dot(a.aImpl.clPath));
-				// (an enum abstract of no implementation, its functions inline: its values' object, of its type's name)
-				var values = Casts.enumValues(a) != null;
-				if (item != null) abstractTypes.set(a, {sym: item.sym, file: item.file}) else if (tsOut || values) {
-					var s = new Sym(SType(t), a.aPath.name);
-					typeOnly.push(s);
-					abstractTypes.set(a, {sym: s, file: moduleFile(a.aModule.mPath)});
-					if (values) enumObjects.push(a);
-				}
-			case _:
-		}
-	}
-
-	// (TypeScript, modules) an enum abstract's value in its object: its literal as its own type (`0 as $A.X`, a declared enum's
-	// member; `0 as unknown as typeof $A.X`, a unique symbol), or itself (Casts.ELiterals); null where it is no enum abstract's
-	// value (name: the abstract's, field: the value's)
-	static function enumValueEx(a:TAbstract, f:TClassField, name:String):Null<Ex> {
-		var c = Casts.enumConst(f);
-		return c == null ? null : enumConstEx(a, c, name, f.cfName);
-	}
-
+	// (an enum abstract's value in its object) its literal, TypeScript: as its own type (`0 as $A.X`, a declared enum's member;
+	// `0 as unknown as typeof $A.X`, a unique symbol), or itself (Casts.ELiterals). name: the abstract's, field: the value's
 	static function enumConstEx(a:TAbstract, c:TConstant, name:String, field:String):Ex {
 		var lit = ex(switch c {
 			case TInt(i): ENum(Std.string(i));
@@ -1426,10 +1018,10 @@ class Generator {
 	function name() {
 		var taken = new Map<String, Bool>();
 		for (k in RESERVED.keys()) taken.set(k, true);
-		// (modules: a file's names are its own, its code's locals only; the bundle's one scope, all of them)
-		if (!modules) for (k in localNames.keys()) taken.set(k, true);
-		// (the bundle: the globals the runtime's code names, which a type of that name would shadow (tsc-haxe's `Symbol`))
-		if (!modules) for (k in RUNTIME_GLOBALS) taken.set(k, true);
+		// (the bundle: one scope, the code's locals' names too; the globals the runtime's code names, which a type of that
+		// name would shadow (tsc-haxe's `Symbol`). Modules: a file's names are its own, its code's locals only)
+		if (bundler != null) for (k in localNames.keys()) taken.set(k, true);
+		if (bundler != null) for (k in RUNTIME_GLOBALS) taken.set(k, true);
 		for (k in globals.keys()) taken.set(k, true);
 		for (k in rawWords.keys()) taken.set(k, true);
 		taken.set("$hx", true);
@@ -1451,36 +1043,10 @@ class Generator {
 				taken.set(flat, true);
 			}
 		}
-		if (tsOut) {
-			pick(enumIndex, "index$", taken);
-			pick(enumValueType, "EnumValue$", taken);
-		}
+		if (ts != null) ts.name((s, fallback) -> pick(s, fallback, taken));
 		for (r in requires) pick(r.sym, r.sym.hint + "$", taken);
-		if (!modules) {
-			for (s in typeOnly) pick(s, s.hint + "$", taken);
-			for (item in items) if (!named.exists(item.index)) pick(item.sym, core.Path.flatPath(tPath(item.t)), taken);
-			for (k => s in moduleFields) pick(s, k.split(".").join("_"), taken);
-			return;
-		}
-		// (modules: each file's declarations named apart from what it has, its locals; another's imported by its name, as
-		// another of its names where the file has that one: imports)
-		nameBase = [for (k => v in taken) k => v];
-		var fileTaken = [for (f in files) [for (k => v in taken) k => v]];
-		for (f in files) for (k in localsOf(f.id).keys()) fileTaken[f.id].set(k, true);
-		for (item in items) if (!named.exists(item.index)) pick(item.sym, core.Path.flatPath(tPath(item.t)), fileTaken[item.file]);
-		for (s in typeOnly) {
-			var file = 0;
-			for (a => x in abstractTypes) if (x.sym == s) file = x.file;
-			pick(s, s.hint + "$", fileTaken[file]);
-		}
-		for (k => s in moduleFields) {
-			var owner = moduleFieldOwner.get(k);
-			pick(s, k.split(".").join("_"), owner == null ? taken : fileTaken[owner.file]);
-		}
+		if (modules != null) modules.name(taken, named, pick) else bundler.name(taken, named, pick);
 	}
-
-	// (modules) the names every file has (reserved words, globals, untyped code's words, the runtime's)
-	var nameBase:Null<Map<String, Bool>> = null;
 
 	final fileLocals = new Map<Int, Map<String, Bool>>();
 
@@ -1489,53 +1055,6 @@ class Generator {
 		if (m == null) fileLocals.set(file, m = new Map());
 		return m;
 	}
-
-	// (modules, but minified, whose names are the program's: shorten) the names a file has for the bindings it imports
-	// where its own are theirs (`import { A as A$1 }`), and the names it has, which a type it imports only (TypeScript,
-	// found as it prints) may not be: aliases
-	function aliases() {
-		if (nameBase == null || tight) return;
-		var exported = new Map<String, Int>();
-		for (f in files) for (item in f.items) exported.set(item.sym.name, (exported.exists(item.sym.name) ? exported.get(item.sym.name) : 0) + 1);
-		for (s in typeOnly) exported.set(s.name, (exported.exists(s.name) ? exported.get(s.name) : 0) + 1);
-		for (k => s in moduleFields) exported.set(s.name, (exported.exists(s.name) ? exported.get(s.name) : 0) + 1);
-		exportCount = exported;
-		for (f in files) {
-			var used = [for (k => v in nameBase) k => v];
-			for (k in localsOf(f.id).keys()) used.set(k, true);
-			var ownNames = new Map<String, Bool>();
-			for (item in f.items) {
-				used.set(item.sym.name, true);
-				ownNames.set(item.sym.name, true);
-			}
-			for (s in typeOnly) for (a => x in abstractTypes) if (x.sym == s && x.file == f.id) used.set(s.name, true);
-			for (k => s in moduleFields) {
-				var owner = moduleFieldOwner.get(k);
-				if (owner != null && owner.file == f.id) used.set(s.name, true);
-			}
-			var imported = [for (s => from in f.needs) if (from >= 0 && from != f.id) s];
-			// (and those a split's code takes of the modules it loads, which the file's code names: a split has no file)
-			var seen = [for (s in imported) s => true];
-			for (g in files) if (g.path == null && g.id != f.id) for (s => from in g.needs) if (from > 0 && from != f.id && !seen.exists(s)) {
-				seen.set(s, true);
-				imported.push(s);
-			}
-			imported.sort((a, b) -> Reflect.compare(a.name, b.name));
-			for (s in imported) {
-				// (its own name where untyped code has it: the binding the code names, Genjs's name for it)
-				var n = s.name, i = 1;
-				while (used.exists(n) && !(n == s.name && rawWords.exists(n) && !localsOf(f.id).exists(n) && !ownNames.exists(n)))
-					n = s.name + "$" + (i++);
-				used.set(n, true);
-				if (n != s.name) f.alias.set(s, n);
-			}
-			f.taken = used;
-		}
-	}
-
-	// (modules) how often a name is a binding's the files export: a type imported only, of a name another has, is named
-	// by its module (`import("./a/B.ts").B`)
-	var exportCount:Null<Map<String, Int>> = null;
 
 	// a binding's name in a file
 	function nameIn(f:OutFile, s:Sym):String {
@@ -1555,57 +1074,7 @@ class Generator {
 	function write() {
 		flags();
 		if (props != null) accessors.decideProperties();
-		if (modules) {
-			writeModules();
-			return;
-		}
-		var dir = Path.directory(com.file);
-		if (dir != "") sys.FileSystem.createDirectory(dir);
-		var hashLength = bundling.hashLength;
-		var written = new Map<String, Bool>();
-		// (-D hxmc.js.minify: the output minified; =aside: also `<output>.min.js`, its splits `<name>_<hash>.min.js`)
-		var passes = bundling.minify == Aside ? [false, true] : [bundling.minify == On];
-		timed("fields", prepareFieldNames);
-		for (min in passes) {
-			var suffix = min && bundling.minify == Aside ? ".min.js" : ".js";
-			if (min) timed("shorten", shorten);
-			tight = min;
-			splitImports.nameSplitKeys();
-			// (each file's types: assembled as the file being lowered, what they use of other files its; printed in parallel)
-			var docs = [];
-			timed("assemble", () -> {
-				docs = [for (f in files) {
-					current = f.id;
-					body(f);
-				}];
-				current = 0;
-			});
-			newMaps();
-			var decls:Array<String> = [];
-			timed("print", () -> decls = printAll(docs));
-			// (a binding a file takes from another: the file it is in adds it to the scope)
-			var exported = [for (f in files) f.id => new Map<Sym, Bool>()];
-			for (f in files) for (s => from in f.needs) exported.get(from).set(s, true);
-			var bodies = [for (f in files) decls[f.id] + tail(f, exported.get(f.id))];
-			// (the splits first, named by their code's hashes, in parallel: the main file maps their names to their files)
-			var splitFiles = [for (f in files) if (isSplit(f)) f];
-			var codes = [for (f in splitFiles) splitFile(f, bodies[f.id])];
-			var saved:Array<Array<String>> = [for (_ in splitFiles) null];
-			timed("splits", () -> parallel([for (i in 0...splitFiles.length) i], i -> {
-				var f = splitFiles[i], r = finish(codes[i], f.smap);
-				f.file = fileName(f.chunk.name) + "_" + haxe.crypto.Md5.encode(r.code).substr(0, hashLength) + suffix;
-				var w = [f.file];
-				saveFinished(Path.join([dir, f.file]), r, w);
-				saved[i] = w;
-			}));
-			for (w in saved) for (n in w) written.set(n, true);
-			timed("main", () -> {
-				var main = mainFile(bodies[0]);
-				save(suffix == ".js" ? com.file : Path.withoutExtension(com.file) + suffix, main, files[0].smap);
-			});
-		}
-		if (bundling.dts) tsDecls.writeDts();
-		if (splits.hasSplits()) prune(dir, written);
+		if (modules != null) modules.write() else bundler.write();
 	}
 
 	var tight = false;
@@ -1615,116 +1084,9 @@ class Generator {
 
 	var fieldsDebug = false;
 
-	var fieldsFinished = false;
-
-	// (after the lowering: the names, FieldNames.finish)
-	function prepareFieldNames() {
-		if (fieldNames == null || fieldsFinished) return;
-		fieldsFinished = true;
-		var o = bundling.fieldNames;
-		fieldsDebug = o.debug;
-		fieldNames.finish();
-		if (o.report != null) Sys.println(fieldNames.report(o.report.names));
-	}
-
 	public function fieldName(name:String, ns:Ns):String {
 		if (fieldNames == null || !tight && !fieldsDebug) return name;
 		return fieldNames.lookup(name, fieldNames.nsIndex(ns));
-	}
-
-	// short names (minified): the types and module-level fields by how often the code uses them, the shortest to the
-	// most used; then each field's locals (a scope: its code and its closures), from the shortest names again but for
-	// those of the types and fields it uses. A name untyped code mentions is kept, and no name is one it mentions or
-	// a global.
-	function shorten() {
-		prepareFieldNames();
-		var avoid = new Map<String, Bool>();
-		for (k in RESERVED.keys()) avoid.set(k, true);
-		for (k in globals.keys()) avoid.set(k, true);
-		for (k in rawWords.keys()) avoid.set(k, true);
-		avoid.set("$hx", true);
-		inline function keep(s:Sym) return rawWords.exists(s.name);
-		var tops:Array<Sym> = [for (r in requires) r.sym];
-		for (item in items) tops.push(item.sym);
-		for (s in moduleFields) tops.push(s);
-		inline function count(s:Sym) return useCount.exists(s) ? useCount.get(s) : 0;
-		tops.sort((a, b) -> count(b) - count(a));
-		var top = new Map<String, Bool>();
-		for (s in tops) if (keep(s)) top.set(s.name, true);
-		var n = 0;
-		for (s in tops) if (!keep(s)) {
-			var name;
-			do name = shortName(n++) while (avoid.exists(name) || top.exists(name));
-			s.name = name;
-			top.set(name, true);
-		}
-		// (scopes that share a local: named as one)
-		var groups = new Map<Int, {locals:Array<Sym>, uses:Map<Sym, Bool>}>();
-		for (i in 0...scopes.length) {
-			var root = find(i);
-			var g = groups.get(root);
-			if (g == null) groups.set(root, g = {locals: [], uses: new Map()});
-			for (s in scopes[i].locals) g.locals.push(s);
-			for (s in scopes[i].uses.keys()) g.uses.set(s, true);
-		}
-		for (scope in groups) {
-			var taken = new Map<String, Bool>();
-			for (s in scope.uses.keys()) taken.set(s.name, true);
-			for (s in scope.locals) if (keep(s)) taken.set(s.name, true);
-			var i = 0;
-			for (s in scope.locals) if (!keep(s)) {
-				var name;
-				do name = shortName(i++) while (avoid.exists(name) || taken.exists(name));
-				s.name = name;
-				taken.set(name, true);
-			}
-		}
-	}
-
-	// the field being lowered, what it declares and uses (minified names)
-	var scope:Null<{locals:Array<Sym>, uses:Map<Sym, Bool>}> = null;
-	final scopes:Array<{locals:Array<Sym>, uses:Map<Sym, Bool>}> = [];
-	final useCount = new Map<Sym, Int>();
-
-	final symScope = new Map<Sym, Int>();
-	final scopeParent:Array<Int> = [];
-
-	function find(i:Int):Int {
-		while (scopeParent[i] != i) i = scopeParent[i] = scopeParent[scopeParent[i]];
-		return i;
-	}
-
-	public function enterScope() {
-		scope = {locals: [], uses: new Map()};
-		scopeParent.push(scopes.length);
-		scopes.push(scope);
-	}
-
-	public function declare(s:Sym) {
-		if (scope == null) return;
-		var cur = scopes.length - 1;
-		var owner = symScope.get(s);
-		if (owner == null) {
-			symScope.set(s, cur);
-			scope.locals.push(s);
-		} else {
-			var a = find(owner), b = find(cur);
-			if (a != b) scopeParent[a] = b;
-		}
-	}
-
-	static final FIRST = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
-	static final REST = FIRST + "0123456789";
-
-	public static function shortName(i:Int):String {
-		var s = FIRST.charAt(i % FIRST.length);
-		i = Std.int(i / FIRST.length);
-		while (i > 0) {
-			i--;
-			s += REST.charAt(i % REST.length);
-			i = Std.int(i / REST.length);
-		}
-		return s;
 	}
 
 	// the files of an earlier build's splits of these names, removed (a split's file changes its name with its code)
@@ -1742,66 +1104,6 @@ class Generator {
 		return b.toString();
 	}
 
-	// the main file: the included files (at the top), the runtime, the types, the scope the splits take, the main code
-	function mainFile(body:String):String {
-		var out = new StringBuf();
-		out.add(header());
-		// (a directive: before the included files, which a classic script would have it after)
-		out.add("\"use strict\";\n");
-		for (f in com.includeFiles) if (f.position == "top") out.add(sys.io.File.getBytes(f.file).toString() + "\n;\n");
-		out.add("{\n");
-		for (f in com.includeFiles) if (f.position != "top") out.add(sys.io.File.getBytes(f.file).toString() + "\n;\n");
-		for (r in requires) {
-			var req = "require(" + Printer.quote(r.module) + ")" + (r.path == null ? "" : "." + r.path);
-			out.add("const " + r.sym.name + " = " + req + ";\n");
-		}
-		if (splits.hasSplits()) {
-			rtUsed.set("load", true);
-			rtUsed.set("scope", true);
-		}
-		var hasStringRec = byPath.exists("js.Boot") && byPath.get("js.Boot").cls.clStatics.exists("__string_rec");
-		// (the splits' files by name, where the main file is: in `$hx` as it is declared)
-		var values = new Map<String, String>();
-		if (splits.hasSplits()) {
-			values.set("files", splitImports.splitTable(f -> f.file));
-			var base = bundling.chunkBase;
-			if (base == null)
-				base = "typeof document != \"undefined\" && document.currentScript && document.currentScript.src || typeof __filename != \"undefined\" && require(\"url\").pathToFileURL(__filename).href || (/(?:https?|file):\\/\\/[^\\s)]*?(?=:\\d+:\\d+)/.exec(new Error().stack) || [\"\"])[0]";
-			values.set("base", base);
-		}
-		if (hasStringRec) values.set("EnumValue", enumValueClass(byPath.get("js.Boot").sym.name));
-		var rtSource = runtime.source(rtUsed, n -> {
-			var i = byPath.get(n);
-			i == null ? null : i.sym.name;
-		}, values, runtimeField, tight);
-		out.add(rtSource);
-		if (rtSource != "") out.add("\n");
-		out.add(body);
-		out.add("}\n");
-		return out.toString();
-	}
-
-	// a split's file: a module whose default export takes the bindings it uses, defines its types and returns its
-	// initializers
-	function splitFile(f:OutFile, body:String):String {
-		var out = new StringBuf();
-		out.add(header());
-		var params:Array<Prop> = [];
-		var names = [for (s in f.needs.keys()) s];
-		names.sort((a, b) -> Reflect.compare(a.name, b.name));
-		for (s in names) params.push({key: KName(s.name), value: ex(EId(s))});
-		out.add("export default ($hx) => {\n");
-		var p = printer(f);
-		if (params.length > 0) p.statement(st(SVar(VConst, [{name: new Sym(SLocal, "{ " + [for (s in names) s.name].join(", ") + " }"), init: rt("scope")}])));
-		out.add(p.toString());
-		out.add(body);
-		var inits = printer(f);
-		inits.statement(st(SReturn(ex(EArray([for (fn in f.inits) ex(EFn(fn))])))));
-		out.add(inits.toString());
-		out.add("};\n");
-		return out.toString();
-	}
-
 	// a file's types and the code that runs after them (assembled: printAll prints them)
 	function body(file:OutFile):Array<St> {
 		var body:Array<St> = [];
@@ -1811,7 +1113,7 @@ class Generator {
 		// (the externs' `__init__`s: first, where they reach none of the types, as untyped code declaring globals does)
 		if (file.id == 0) for (c in externInits) {
 			var code = initStatements(externInitCode.get(c));
-			code = code.concat(globalized(externInitCode.get(c)));
+			if (modules != null) code = code.concat(modules.globalized(externInitCode.get(c)));
 			if (placement.reaches(c.clInit.cfExpr).keys().hasNext()) {
 				after.push(st(SComment(dot(c.clPath) + ".__init__")));
 				for (s in code) after.push(s);
@@ -1844,7 +1146,7 @@ class Generator {
 			case _:
 		}
 		if (anyInterface) body.push(st(SBlank));
-		for (item in file.items) if (itemDecl(body, file, item, after, deferredStatics, exposed) != null) body.push(st(SBlank));
+		for (item in file.items) if (itemDecl(body, file, item, after, deferredStatics, exposed)) body.push(st(SBlank));
 		if (after.length > 0 || deferredStatics.length > 0 || exposed.length > 0) {
 			body.push(st(SGroup(after)));
 			body.push(st(SGroup(deferredStatics)));
@@ -1852,17 +1154,14 @@ class Generator {
 			body.push(st(SBlank));
 		}
 		// (TypeScript: the file's abstracts' types, first)
-		if (tsOut) {
-			var types = tsDecls.abstractTypesOf(file);
-			for (i in 0...types.length) body.insert(i, types[i]);
-		}
+		if (ts != null) ts.fileTypes(file, body);
 		return body;
 	}
 
-	// an item's declaration in its file's body: its class, object or enum (what it writes of them, for hot reload); null for an
-	// interface, which has no value
-	function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>,
-			exposed:Array<St>):Null<{decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>}> {
+	// an item's declaration in its file's body: its class, object or enum (what it wrote of them: the layout's, hot reload's);
+	// false for an interface, which has no value
+	function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>, exposed:Array<St>):Bool {
+		var from = body.length;
 		var decl:Null<ClassDecl> = null;
 		var object:Null<Array<Prop>> = null;
 		var enumArgs:Null<Array<Ex>> = null;
@@ -1870,8 +1169,8 @@ class Generator {
 			case TClassDecl(c) if (fieldsModule(c) != null):
 				moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 			case TClassDecl(c) if (hasClassFlag(c, CInterface)):
-				if (tsOut) body.push(exp(st(SInterface(item.sym, c))));
-				return null;
+				if (ts != null) body.push(exp(st(SInterface(item.sym, c))));
+				return false;
 			case TClassDecl(c):
 				var r = classDecl(body, item, c, after, deferredStatics, exposed);
 				decl = r.decl;
@@ -1881,7 +1180,8 @@ class Generator {
 				if (resolveEnum) body.push(st(SExpr(ex(EAssign("=", ex(EIndex(rt("enums"), ex(EStr(item.path)))), ex(EId(item.sym)))))));
 			case _:
 		}
-		return {decl: decl, object: object, enumArgs: enumArgs};
+		if (modules != null) modules.declared(file, item, body.slice(from), decl, object, enumArgs);
+		return true;
 	}
 
 	// a class's members: its head (the runtime's name, interfaces, properties, `__meta__`), its statics where they can be in its
@@ -1910,24 +1210,18 @@ class Generator {
 		var later:Array<Member> = [];
 		for (f in item.statics) {
 			var v = item.values.get(f);
-			if (!item.inBody.get(f) && modules && !item.atEnd.exists(f)) {
-				for (m in lazy(item, f, v)) later.push(m);
+			if (!item.inBody.get(f) && modules != null && !item.atEnd.exists(f)) {
+				for (m in modules.lazy(item, f, v)) later.push(m);
 			} else if (!item.inBody.get(f)) {
 				head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
-				// (TypeScript: assigned from outside the class, past `protected` and `readonly`; modules: after the file's
-				// classes)
-				var self = ex(EId(item.sym));
-				var target = !tsOut ? Lower.field(self, f.cfName, sns(c))
-					: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
-					: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
-					: Lower.field(self, f.cfName, sns(c));
-				// (TypeScript: and its value, lowered as code outside the class: past `protected` too)
-				if (tsOut) v = lowerNow(l -> {
-					l.cls = null;
-					l.prepare(f.cfExpr);
-					l.expr(f.cfExpr);
-				});
-				(modules ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
+				// (modules: after the file's classes)
+				var target = Lower.field(ex(EId(item.sym)), f.cfName, sns(c));
+				if (ts != null) {
+					var a = ts.staticAssigned(item, c, f);
+					target = a.target;
+					v = a.value;
+				}
+				(modules != null ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
 			} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(accessors.staticMember(c, f, v));
 			else later.push(accessors.staticMember(c, f, v));
 		}
@@ -1946,13 +1240,9 @@ class Generator {
 	function implObject(c:TClass, d:ClassDecl, members:Array<Member>, assigned:Array<Prop>):{object:Null<Array<Prop>>, asConst:Bool} {
 		var asConst = false;
 		var object = switch c.clKind {
-			case KAbstractImpl(a) if (modules && abstractTypes.exists(a)):
+			case KAbstractImpl(a) if (modules != null && abstractTypes.exists(a)):
 				// (TypeScript: an enum abstract's values, constants of their own types)
-				var consts = new Map<String, Ex>();
-				if (tsOut) for (f in c.clStatics) {
-					var e = enumValueEx(a, f, d.name.name);
-					if (e != null) consts.set(f.cfName, e);
-				}
+				var consts = ts != null ? ts.enumConsts(a, c, d.name.name) : new Map<String, Ex>();
 				var o = objectOf(members, assigned, consts);
 				if (o == null) abstractClasses.set(a, true);
 				// (an enum abstract's values the program has inline only: its object's still, first)
@@ -1965,7 +1255,7 @@ class Generator {
 					o = missing.concat(o);
 				}
 				// (`as const`: where nothing assigns its statics, an enum abstract's: its values' types as they are)
-				if (o != null && tsOut && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
+				if (o != null && ts != null && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
 					case MProtected(MField(KField(n, _) | KName(n), _, true, _)) | MField(KField(n, _) | KName(n), _, true, _): !consts.exists(n);
 					case _: false;
 				}))
@@ -1997,7 +1287,7 @@ class Generator {
 				case KPrivate(_): throw "assert";
 			}, p.value)))));
 		} else {
-			if (tsOut && staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
+			if (ts != null && TypeScript.staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
 			cls = {
 				name: d.name,
 				superClass: d.superClass,
@@ -2024,97 +1314,13 @@ class Generator {
 		return {decl: cls, object: object};
 	}
 
-	// a class's declaration, as a statement of its file
-	function classStatement(item:Item, cls:ClassDecl):St return exp(st(SClass(cls)));
-
-	// the bindings later files take from the file (`exported`), then main's code
-	function tail(file:OutFile, exported:Map<Sym, Bool>):String {
-		var body = printer(file);
-		if (exported.iterator().hasNext()) {
-			var syms = [for (s in exported.keys()) s];
-			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
-			body.statement(st(SExpr(ex(ECall(ex(EMember(ex(EId(global("Object"))), "assign")),
-				[rt("scope"), ex(EObject([for (s in syms) ({key: KName(s.name), value: ex(EId(s))} : Prop)]))])))));
-		}
-		if (file.id == 0) body.statements(mainCode);
-		return body.toString();
-	}
+	// a class's declaration, as a statement of its file (as the layout has it: hot reload's constructors)
+	function classStatement(item:Item, cls:ClassDecl):St return exp(st(SClass(modules != null ? modules.classDecl(item, cls) : cls)));
 
 	// a top-level declaration, exported (modules)
-	function exp(s:St):St return modules ? st(SExport(s)) : s;
-
-	// a static its module cannot initialize as it runs (modules): initialized when first read, its value in a
-	// #private field
-	//   static #x; static #x_ready = false;
-	//   static get x() { if (!C.#x_ready) { C.#x_ready = true; C.#x = <value>; } return C.#x; }
-	//   static set x(v) { C.#x_ready = true; C.#x = v; }
-	function lazy(item:Item, f:TClassField, v:Ex):Array<Member> {
-		var n = ~/[^A-Za-z0-9_$]/g.replace(f.cfName, "_");
-		var self = ex(EId(item.sym));
-		var value = ex(EPrivate(self, n)), ready = ex(EPrivate(self, n + "_ready"));
-		var param = new Sym(SLocal, "value");
-		param.type = f.cfType;
-		return [
-			MField(KPrivate(n), null, true, f.cfType),
-			MField(KPrivate(n + "_ready"), ex(EBool(false)), true, null),
-			MMethod(fieldKey(f.cfName, switch item.t {
-				case TClassDecl(c): sns(c);
-				case _: NGlobal;
-			}), {
-				params: [],
-				rest: false,
-				arrow: false,
-				body: [
-					st(SIf(ex(EUnary("!", ready)), [st(SExpr(ex(EAssign("=", ready, ex(EBool(true)))))), st(SExpr(ex(EAssign("=", value, v))))], null)),
-					st(SReturn(value))
-				]
-			}, true, MkGet),
-			MMethod(fieldKey(f.cfName, switch item.t {
-				case TClassDecl(c): sns(c);
-				case _: NGlobal;
-			}), {
-				params: [param],
-				rest: false,
-				arrow: false,
-				body: [st(SExpr(ex(EAssign("=", ready, ex(EBool(true)))))), st(SExpr(ex(EAssign("=", value, ex(EId(param))))))]
-			}, true, MkSet)
-		];
-	}
+	function exp(s:St):St return modules != null ? st(SExport(s)) : s;
 
 	// an `__init__` after the types: in a block of its own where it declares, but not where untyped code may declare too
-	// (modules) the names untyped code of an extern's `__init__` declares at its top level (`var x = …`, `function f() {…}`),
-	// which a module keeps to itself: Genjs's script makes them global
-	function rawGlobals(init:Array<St>):Array<String> {
-		var names = [];
-		if (!modules) return names;
-		for (s in init) {
-			var code = switch s.def {
-				case SExpr({def: ERaw(parts)}): [for (p in parts) switch p {
-					case RText(t): t;
-					case RValue(_): "";
-				}].join("");
-				case SRaw(code): code;
-				case _: continue;
-			}
-			topLevelNames(code, names);
-		}
-		return names;
-	}
-
-	// (modules) `globalThis.x = x` for those names
-	function globalized(init:Array<St>):Array<St> {
-		return [for (n in rawGlobals(init)) st(SRaw((tsOut ? "(globalThis as any)." : "globalThis.") + n + " = " + n + ";"))];
-	}
-
-	static function staticClash(c:TClass):Bool {
-		var s = c.clSuper;
-		while (s != null) {
-			for (f in c.clStatics) if (s.cls.clStatics.exists(f.cfName)) return true;
-			s = s.cls.clSuper;
-		}
-		return false;
-	}
-
 	static function initStatements(init:Array<St>):Array<St> {
 		var declares = false, raw = false;
 		for (s in init) switch s.def {
@@ -2142,6 +1348,7 @@ class Generator {
 	// a module's fields (Haxe 5's module-level functions and variables) as declarations at the file's top level, a variable
 	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose
 	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
+		if (modules != null) modules.moduleFields(item, c, deferredStatics);
 		var m = fieldsModule(c);
 		// (@:expose: at the module's path, as Genjs has it; a function where it is declared, a variable once it has its value)
 		function expose(f:TClassField, later:Bool)
@@ -2176,7 +1383,7 @@ class Generator {
 		for (f in c.clStatics)
 			Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName,
 				s -> {
-					var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), Lower.member(tsOut ? ex(EAs(ex(EId(item.sym)))) : ex(EId(item.sym)), f.cfName)]))));
+					var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), Lower.member(ts != null ? ex(EAs(ex(EId(item.sym)))) : ex(EId(item.sym)), f.cfName)]))));
 					if (f.cfKind.match(Method(_))) body.push(e) else later.push(e);
 				});
 	}
@@ -2197,7 +1404,7 @@ class Generator {
 				case TFun(s) if (s.args.length > 0):
 					var ps = [for (a in s.args) new Sym(SLocal, RESERVED.exists(a.name) ? "$" + a.name : a.name)];
 					var fnBody = [for (i in 0...ps.length) st(SExpr(ex(EAssign("=", Lower.field(ex(EThis), s.args[i].name, NEnumParam(e)), ex(EId(ps[i]))))))];
-					ex(EFn({params: ps, rest: false, arrow: false, body: fnBody, thisAny: tsOut ? true : null, ctor: true, contextual: true}));
+					ex(EFn({params: ps, rest: false, arrow: false, body: fnBody, thisAny: ts != null ? true : null, ctor: true, contextual: true}));
 				case _:
 					ex(ENull);
 			}
@@ -2214,8 +1421,8 @@ class Generator {
 			if (args.length < 2) args.push(ex(ENull));
 			args.push(ex(EArray([for (n in names) ex(EStr(n))])));
 		}
-		if (tsOut) index();
-		body.push(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, enumIndex))));
+		if (ts != null) index();
+		body.push(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, ts != null ? ts.enumIndex : null))));
 		return args;
 	}
 }
