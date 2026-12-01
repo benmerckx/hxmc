@@ -110,6 +110,9 @@ class Gc {
 
 	// ---- the nursery: [rt_young_start, rt_young_end), fixed between collections
 	@:hxmc.export("rt_young_start") static var youngStart:Ptr;
+	// (-D hxmc.gc=low-latency: 1 while the old space is being marked, read by
+	// every reference store's deletion barrier, MemLower.markBarrier)
+	@:hxmc.export("rt_marking") static var marking:Int;
 	@:hxmc.export("rt_young_end") static var youngEnd:Ptr;
 	@:hxmc.export("hxmc_young_next") static var youngNext:Ptr; // the free part: TLABs are taken from here
 	static var youngDirty:Ptr; // the nursery above this holds zeros (never used since fresh or released)

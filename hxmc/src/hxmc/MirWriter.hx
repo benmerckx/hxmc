@@ -332,7 +332,7 @@ class MirWriter {
 	// the runtime functions FnLower.noGcHost names
 	static var QUIET = [
 		"hxmc_zero" => true, "hxmc_strip" => true, "memset" => true, "memcpy" => true, "memmove" => true, "floor" => true, "ceil" => true,
-		"hxmc_barrier_slow" => true, "setjmp" => true, "_setjmp" => true, "__mingw_setjmp" => true, "hxmc_tls_base" => true,
+		"hxmc_barrier_slow" => true, "hxmc_mark_slow" => true, "setjmp" => true, "_setjmp" => true, "__mingw_setjmp" => true, "hxmc_tls_base" => true,
 	];
 
 	function call(sym:String, args:Vector<Int>, ret:MTy, noReturn = false):Int {

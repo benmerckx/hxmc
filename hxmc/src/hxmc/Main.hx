@@ -225,6 +225,7 @@ class Main {
 		// out after the lowering, StackTable; -debug writes DWARF lines from
 		// them; they change no code)
 		hxmc.ir.Lower.lines = (opts.debugLines || opts.stacks) && !abi.wasm;
+		hxmc.ir.Lower.gcLow = !abi.wasm && core.Define.rawDefinedValueSafe(com.defines, "hxmc.gc", "") == "low-latency";
 		hxmc.ir.Reach.stacksAlways = opts.stacksAlways;
 		// the runtime's symbols generated code may call by name, defined by the
 		// modules hxmc.rt.Runtime imports for the target, whatever this program calls

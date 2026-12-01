@@ -236,6 +236,11 @@ class Lower {
 	// (Main.generate, from the typed types: a constant of every body, so that
 	// the runtime's code for compressed references folds away without one; the object cache sees it in their IR, Fingerprint)
 	public static var compactTypes = 0;
+	// -D hxmc.gc=low-latency, natively (Main.generate): the old space is marked
+	// incrementally (hxmc.rt.Gc, docs/plans/low-latency-gc.md), so every store
+	// of a reference into an object that may be old shades the value it
+	// overwrites while marking is on (MemLower.markBarrier)
+	public static var gcLow = false;
 	public static var targetArm = -1;
 	public static var targetCode = -1;
 	public static var targetPlatform = -1; // (Mem.platform: Abi.platformCode)

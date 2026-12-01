@@ -24,6 +24,11 @@ class Defines {
 			flags: []
 		});
 		core.DefineRegistry.all.push({
+			key: "hxmc.gc",
+			doc: "The collector's old space: copying (the default: a major collection copies what is live, with the world stopped; best throughput), or low-latency (natively: marked incrementally in slices, with a deletion barrier on every reference store; docs/plans/low-latency-gc.md, in progress).",
+			flags: [core.DefineRegistry.DefineParameter.HasParam("copying | low-latency")]
+		});
+		core.DefineRegistry.all.push({
 			key: "hxmc.interp",
 			doc: "The program's functions (or those of the modules named, by prefix) are run by an interpreter of hxmc's Mir inside the program, with the same memory, layouts and runtime as compiled code (an experiment). Not on WebAssembly.",
 			flags: [core.DefineRegistry.DefineParameter.HasParam("module prefixes")]
