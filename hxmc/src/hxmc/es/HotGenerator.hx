@@ -46,13 +46,16 @@ class HotGenerator extends Generator {
 		return docs;
 	}
 
-	override function runtimeValues():Null<Map<String, String>> return ["bind" => Runtime.HOT_BIND];
+	// (-D hxmc.js.hot) `bind`: js.Hot's, which a patch's methods reach (hxmc-es/js/Hot.hx)
+	static final BIND = "function (o, name) {\n\treturn {js.Hot}.bind(o, name);\n}";
+
+	override function runtimeValues():Null<Map<String, String>> return ["bind" => BIND];
 
 	// the files written, the runtime's parts and the patch compared with the program running's; the patch's file, where
 	// it can be one; the record of the build
 	override function writeOutput(dir:String, decls:Array<String>) {
 		super.writeOutput(dir, decls);
-		hot.runtime([for (k in Runtime.closure(rtUsed).keys()) k]);
+		hot.runtime([for (k in runtime.closure(rtUsed).keys()) k]);
 		hot.compare(hotFile != null);
 		var patch = hotFile != null && hot.reload == null ? hotFile.path : null;
 		if (patch != null) {

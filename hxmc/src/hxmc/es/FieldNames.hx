@@ -76,12 +76,11 @@ class FieldNames implements FieldSink {
 	// (the report: which reflection fires, where)
 	final hits = new StringMap<Bool>();
 
-	// (runtime: the source of the runtime's functions, js.HxRuntime)
+	// (runtime: the runtime's source, js.Hx)
 	public function new(com:Gctx, runtime:String) {
 		this.com = com;
 		families();
 		for (k in KEEP) keep(k, "JavaScript reads it");
-		for (p in Runtime.PARTS) if (p.code != null) words(p.code, "the runtime's code");
 		words(runtime, "the runtime's code");
 		for (f in com.includeFiles) words(sys.io.File.getContent(f.file), "an included file");
 		for (t in com.types) switch t {

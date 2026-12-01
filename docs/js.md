@@ -232,7 +232,10 @@ program reads:
 The symbols are `Symbol.for("haxe.<name>")`, so two Haxe programs on one page
 read each other's values. The runtime `$hx` holds them and the helpers the
 code uses (`bind`, `declareEnum`, `interface`, `load`, `expose`, the
-iterators), and only those: it is source, one function per helper.
+iterators), and only those. It is written in Haxe, as the class `js.Hx`
+(`hxmc/portable/hxmc-es/js/Hx.hx`): the generator writes the fields the
+program uses, plus the fields those read, as the program's code (minified
+with it). Where a field's untyped code reads others, `@:needs` names them.
 
 The rest of reflection reads JavaScript itself:
 

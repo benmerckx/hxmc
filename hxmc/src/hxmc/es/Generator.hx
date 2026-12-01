@@ -214,8 +214,8 @@ class Generator {
 			if (generators.Gctx.getEsVersion(com.defines) < 6)
 				context.Common.defineValue(com, core.Define.JsEs, "6");
 			overrideStd(com);
-			// (the runtime's functions, which the generator writes as `$hx`'s: Runtime)
-			actx.classes.push({pack: ["js"], name: "HxRuntime"});
+			// (the runtime, which the generator writes as `$hx`: Runtime)
+			actx.classes.push({pack: ["js"], name: "Hx"});
 			// (-D hxmc.js.hot: the running program's side of a patch, which its classes' constructors and its patches call)
 			if (core.Define.rawDefined(com.defines, "hxmc.js.hot")) actx.classes.push({pack: ["js"], name: "Hot"});
 			// (an enum is a class)
@@ -227,11 +227,10 @@ class Generator {
 	}
 
 	public static function generate(com:Gctx) {
-		// (the runtime's functions: no type of the output's, which no pass sees; the generator writes them as `$hx`'s,
-		// runtimeFn)
+		// (the runtime, js.Hx: no type of the output's, which no pass sees; the generator writes it as `$hx`, Runtime)
 		var runtime:Null<TClass> = null;
 		for (i in 0...com.types.length) switch com.types[i] {
-			case TClassDecl(c) if (c.clPath.pack.length == 1 && c.clPath.pack[0] == "js" && c.clPath.name == "HxRuntime"):
+			case TClassDecl(c) if (c.clPath.pack.length == 0 && c.clPath.name == "$hx"):
 				runtime = c;
 				com.types.splice(i, 1);
 				break;
@@ -242,6 +241,7 @@ class Generator {
 		// (-D hxmc.js.hot: a patch of the program running too, HotGenerator)
 		var c = Gctx.rawDefined(com, "hxmc.js.hot") ? new HotGenerator(com) : new Generator(com);
 		c.runtimeClass = runtime;
+		c.runtime = new Runtime(runtime);
 		if (com.debug || Gctx.defined(com, core.Define.JsSourceMap) || Gctx.defined(com, core.Define.SourceMap)) c.maps = true;
 		inline function phase(name:String, f:Void->Void) {
 			var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", name]);
@@ -1207,32 +1207,30 @@ class Generator {
 		return docs;
 	}
 
-	// the runtime's functions (js.HxRuntime): lowered as a class's methods are, printed as the output is (minified with it);
-	// each once, by name. Their lowerings are not replayed: what they name of the program is `$hx`'s, or untyped
+	// the runtime (js.Hx, Runtime): its fields' values lowered as a class's statics are, printed as the output is (minified
+	// with it); each once. Their lowerings are not replayed: what they name of the program is `$hx`'s, or untyped
 	var runtimeClass:Null<TClass> = null;
-	final runtimeCode = new Map<String, String>();
+	var runtime = new Runtime(null);
+	final runtimeCode = new Map<TClassField, String>();
 
-	function runtimeFn(name:String):String {
-		var code = runtimeCode.get(name);
+	function runtimeField(f:TClassField):String {
+		var code = runtimeCode.get(f);
 		if (code != null) return code;
-		var f = runtimeClass == null ? null : runtimeClass.clStatics.get(name);
-		var fn = f == null || f.cfExpr == null ? null : switch f.cfExpr.eexpr {
-			case TFunction(tf): tf;
-			case _: null;
-		}
-		if (fn == null) Error.abort("es: js.HxRuntime." + name + " is not in the program", core.Globals.nullPos);
 		var l = new Lowering(this, 0, null).lower();
 		l.prepare(f.cfExpr);
 		// (the names of their fields as they are: FieldNames keeps those the runtime mentions)
 		var p = new Printer(tight);
 		p.ref = refEx;
 		// (an object's value: an assignment's precedence)
-		code = p.expr(ex(EFn(l.func(fn, false, f.cfExpr.epos, f.cfType))), 2);
-		runtimeCode.set(name, code);
+		code = p.expr(switch f.cfExpr.eexpr {
+			case TFunction(fn): ex(EFn(l.func(fn, false, f.cfExpr.epos, f.cfType)));
+			case _: l.expr(f.cfExpr);
+		}, 2);
+		runtimeCode.set(f, code);
 		return code;
 	}
 
-	// (FieldNames) the runtime's functions' source, whose names the minified fields keep
+	// (FieldNames) the runtime's source, whose names the minified fields keep
 	function runtimeSource():String
 		return runtimeClass == null ? "" : sys.io.File.getContent(runtimeClass.clPos.pfile);
 
@@ -1259,14 +1257,14 @@ class Generator {
 		var registered = new Map<Int, Bool>();
 		var rtValues = runtimeValues();
 		if (rtValues == null) rtValues = new Map();
-		var rtSource = Runtime.source(rtUsed, n -> {
+		var rtSource = runtime.source(rtUsed, n -> {
 			var item = byPath.get(n);
 			if (item == null) return null;
 			registered.set(item.index, true);
 			rtFiles.set(item.file, true);
 			rtUsed.set("types", true);
 			"$hx.types." + item.sym.name;
-		}, rtValues, runtimeFn, tight);
+		}, rtValues, runtimeField, tight);
 		var hasStringRec = byPath.exists("js.Boot") && byPath.get("js.Boot").cls.clStatics.exists("__string_rec");
 		// (EnumValue's toString, below: js.Boot's __string_rec, registered as the runtime's `{js.Boot}`)
 		if (hasStringRec) {
@@ -1277,10 +1275,10 @@ class Generator {
 		}
 		// (again: with `types`, if registered)
 		if (hasStringRec) rtValues.set("EnumValue", enumValueClass("$hx.types." + byPath.get("js.Boot").sym.name));
-		rtSource = Runtime.source(rtUsed, n -> {
+		rtSource = runtime.source(rtUsed, n -> {
 			var item = byPath.get(n);
 			item == null ? null : "$hx.types." + item.sym.name;
-		}, rtValues, runtimeFn, tight);
+		}, rtValues, runtimeField, tight);
 		var written = new Map<String, Bool>();
 		var hashLength = Std.parseInt(Gctx.definedValueSafe(com, "hxmc.js.hash_length"));
 		if (hashLength == null) hashLength = 8;
@@ -1301,15 +1299,7 @@ class Generator {
 		// (the runtime)
 		var rt = new StringBuf();
 		rt.add(header());
-		// (TypeScript: unchecked, its type declared)
-		if (tsOut) {
-			if (rtSource == "") rtSource = "const $hx = {};\n";
-			// (a split's file by its name and the runtime's own extension: `.ts` as it is, `.js` compiled)
-			rtSource = rtSource.replace("new URL($hx.files[name] + \".js\", ", "new URL($hx.files[name] + import.meta.url.slice(import.meta.url.lastIndexOf(\".\")), ");
-			rt.add("// @ts-nocheck\n" + Runtime.TS + "export " + rtSource.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {"));
-			// (the index's key as TypeScript narrows by it)
-			if (rtUsed.exists("index")) rt.add("export const index: typeof Hx.index = $hx.index;\n");
-		} else rt.add("export " + rtSource);
+		rt.add(tsOut ? TsDeclarations.runtimeModule(rtSource, rtUsed.exists("index")) : "export " + rtSource);
 		sys.io.File.saveContent(Path.join([dir, RUNTIME]), rt.toString());
 		if (tsOut) tsDecls.externDeclarations(dir);
 		// (the entry: the included files first, as they are, a module the entry imports before anything else)
@@ -1786,10 +1776,10 @@ class Generator {
 			values.set("base", base);
 		}
 		if (hasStringRec) values.set("EnumValue", enumValueClass(byPath.get("js.Boot").sym.name));
-		var rtSource = Runtime.source(rtUsed, n -> {
+		var rtSource = runtime.source(rtUsed, n -> {
 			var i = byPath.get(n);
 			i == null ? null : i.sym.name;
-		}, values, runtimeFn, tight);
+		}, values, runtimeField, tight);
 		out.add(rtSource);
 		if (rtSource != "") out.add("\n");
 		out.add(body);

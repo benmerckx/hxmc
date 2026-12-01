@@ -19,6 +19,33 @@ class TsDeclarations {
 		this.gen = gen;
 	}
 
+	// (TypeScript) the runtime's type: its symbols unique (a class's computed keys), the base of enums' values (exported:
+	// the files that name it import it), `declareEnum`'s; the rest `any`
+	static final RUNTIME = "declare namespace Hx {
+" + [
+		for (s in ["name", "interfaces", "properties", "staticProperties", "isInterface", "fields", "index", "constructs", "enumOf", "closures"])
+			"\tconst " + s + ": unique symbol;\n"
+	].join("") + "	interface EnumValue {
+		readonly [index]: number;
+		readonly [enumOf]: object;
+	}
+	const EnumValue: abstract new () => EnumValue;
+	type EnumInit<S> = S extends abstract new (...a: infer A) => any ? (this: any, ...a: A) => void : null;
+	type EnumOf<D> = { [K in keyof D]: D[K] extends abstract new (...a: any) => infer R ? R : D[K] }[keyof D];
+	function declareEnum<D>(spec: { [K in keyof D]: EnumInit<D[K]> } & { [name]?: string }, meta?: any, names?: string[]): D & { [Symbol.hasInstance](v: unknown): v is EnumOf<D> };
+}
+export type EnumValue = Hx.EnumValue;
+";
+
+	// the runtime's module: unchecked, its type declared, a split's file by its name and the runtime's own extension (`.ts`
+	// as it is, `.js` compiled), the index's key as TypeScript narrows by it
+	public static function runtimeModule(source:String, index:Bool):String {
+		if (source == "") source = "const $hx = {};\n";
+		source = source.replace("new URL($hx.files[name] + \".js\", ", "new URL($hx.files[name] + import.meta.url.slice(import.meta.url.lastIndexOf(\".\")), ");
+		return "// @ts-nocheck\n" + RUNTIME + "export " + source.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {")
+			+ (index ? "export const index: typeof Hx.index = $hx.index;\n" : "");
+	}
+
 	// _externs.d.ts: the externs the program names by a global path (`React`, `a.b.C`), declared from the externs
 	// themselves (Dts), global (a namespace per package), but the std's, whose TypeScript's library has (its own
 	// declarations); a path several externs have is `any`, one of `window`'s a property of the Window interface;
