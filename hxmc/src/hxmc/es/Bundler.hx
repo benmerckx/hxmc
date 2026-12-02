@@ -6,6 +6,7 @@ import core.TFunctions.*;
 import hxmc.es.Es;
 import hxmc.es.Options;
 import hxmc.es.Generator;
+import hxmc.es.Dts;
 
 using StringTools;
 
@@ -98,7 +99,7 @@ class Bundler {
 				gen.save(suffix == ".js" ? gen.com.file : Path.withoutExtension(gen.com.file) + suffix, main, files[0].smap);
 			});
 		}
-		if (options.dts) new TsDeclarations(gen).writeDts();
+		if (options.dts) writeDts(gen.items, gen.props, gen.header(), Path.withoutExtension(gen.com.file) + ".d.ts");
 		if (gen.splits.hasSplits()) gen.prune(dir, written);
 	}
 

@@ -6,14 +6,18 @@ import core.Meta;
 import generators.Genjs;
 import hxmc.es.Es;
 import hxmc.es.Generator;
+import hxmc.es.Dts;
+import haxe.io.Path;
+
+using StringTools;
 
 // TypeScript's output (es-modules, an output named `.ts`, docs/js.md): what the generator does beyond JavaScript's. The
 // files' types as the printer asks for them (Ts), what Haxe's code declares implicitly (its classes' variables, abstract
-// methods), the casts past what TypeScript checks and Haxe does not, the declarations beside the files (TsDeclarations)
+// methods), the casts past what TypeScript checks and Haxe does not, the declarations beside the files (the externs', the
+// abstracts' types)
 @:access(hxmc.es.Generator)
 class TypeScript {
 	final gen:Generator;
-	final decls:TsDeclarations;
 	// a binding of its own, which TypeScript narrows `x[index]` by, imported from the runtime; the files that use it
 	public final enumIndex = new Sym(SLocal, "index");
 	public final indexFiles = new Map<Int, Bool>();
@@ -22,7 +26,6 @@ class TypeScript {
 
 	public function new(gen:Generator) {
 		this.gen = gen;
-		decls = new TsDeclarations(gen);
 	}
 
 	// an enum value's index's key, in the file being lowered (Generator.current)
@@ -186,12 +189,134 @@ class TypeScript {
 
 	// a file's abstracts' types, first in it
 	public function fileTypes(file:OutFile, body:Array<St>) {
-		var types = decls.abstractTypesOf(file);
+		var types = abstractTypesOf(file);
 		for (i in 0...types.length) body.insert(i, types[i]);
 	}
 
-	// the runtime's module (TsDeclarations.runtimeModule), the externs' declarations, beside the files
-	public function runtimeModule(source:String):String return TsDeclarations.runtimeModule(source, gen.rtUsed.exists("index"));
+	// (TypeScript) a file's abstracts' types: `declare const $brand: unique symbol;` and `export type A<T> = ...;` each
+	// (Casts: `A(V) from V to V` V; `A(V) to V` V and the brand; `A(V) from V` the brand or V; `A(V)` the brand; other
+	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
+	function abstractTypesOf(file:OutFile):Array<St> {
+		var out:Array<St> = [];
+		var ts = new Ts(t -> typeRef(file, file.names, t), () -> enumValueRef(file.names), gen.props);
+		var branded = false;
+		for (a => x in gen.abstractTypes) if (x.file == file.id) {
+			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
+				ts.scope = scope;
+				ts.type(t);
+			}, ps -> ts.params(ps), "$brand");
+			if (d.branded) branded = true;
+			if (d.values != null) out.push(st(SRaw("declare " + d.values)));
+			// (an implementation that stays a class: of its namespace, `A.Self`, which TypeScript merges with it)
+			out.push(st(SRaw(gen.abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
+		}
+		if (branded) out.unshift(st(SRaw("declare const $brand: unique symbol;")));
+		return out;
+	}
 
-	public function written(dir:String) decls.externDeclarations(dir);
+	// (TypeScript) the runtime's type: its symbols unique (a class's computed keys), the base of enums' values (exported:
+	// the files that name it import it), `declareEnum`'s; the rest `any`
+	static final RUNTIME = "declare namespace Hx {
+" + [
+		for (s in ["name", "interfaces", "properties", "staticProperties", "isInterface", "fields", "index", "constructs", "enumOf", "closures"])
+			"\tconst " + s + ": unique symbol;\n"
+	].join("") + "	interface EnumValue {
+		readonly [index]: number;
+		readonly [enumOf]: object;
+	}
+	const EnumValue: abstract new () => EnumValue;
+	type EnumInit<S> = S extends abstract new (...a: infer A) => any ? (this: any, ...a: A) => void : null;
+	type EnumOf<D> = { [K in keyof D]: D[K] extends abstract new (...a: any) => infer R ? R : D[K] }[keyof D];
+	function declareEnum<D>(spec: { [K in keyof D]: EnumInit<D[K]> } & { [name]?: string }, meta?: any, names?: string[]): D & { [Symbol.hasInstance](v: unknown): v is EnumOf<D> };
+}
+export type EnumValue = Hx.EnumValue;
+";
+
+	// the runtime's module: unchecked, its type declared, a split's file by its name and the runtime's own extension (`.ts`
+	// as it is, `.js` compiled), the index's key as TypeScript narrows by it
+	public function runtimeModule(source:String):String {
+		var index = gen.rtUsed.exists("index");
+		if (source == "") source = "const $hx = {};\n";
+		source = source.replace("new URL($hx.files[name] + \".js\", ", "new URL($hx.files[name] + import.meta.url.slice(import.meta.url.lastIndexOf(\".\")), ");
+		return "// @ts-nocheck\n" + RUNTIME + "export " + source.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {")
+			+ (index ? "export const index: typeof Hx.index = $hx.index;\n" : "");
+	}
+
+	// _externs.d.ts: the externs the program names by a global path (`React`, `a.b.C`), declared from the externs
+	// themselves (Dts), global (a namespace per package), but the std's, whose TypeScript's library has (its own
+	// declarations); a path several externs have is `any`, one of `window`'s a property of the Window interface;
+	// the program's types they name by their modules (`import("./pack/A.ts").A`)
+	public function written(dir:String) {
+		var globals = new Map<TClass, String>();
+		for (t in gen.com.types) switch t {
+			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(dot(c.clPath))):
+				if (gen.stdExtern(c)) continue;
+				var p = Genjs.getGeneratedClassPath(c);
+				var parts = p.pack.concat([p.name]);
+				if (parts.length > 0 && !["window", "globalThis", "self", "global"].contains(parts[0])
+					&& Lambda.foreach(parts, s -> validIdent(s) && !RESERVED.exists(s))) globals.set(c, parts.join("."));
+			case _:
+		}
+		var count = new Map<String, Int>();
+		for (p in globals) count.set(p, (count.exists(p) ? count.get(p) : 0) + 1);
+		var shared:Array<String> = [];
+		for (c => p in [for (c => p in globals) c => p]) if (count.get(p) > 1) {
+			globals.remove(c);
+			if (!shared.contains(p)) shared.push(p);
+		}
+		function ref(t:ModuleType):Null<String> {
+			switch t {
+				case TClassDecl(c) if (globals.exists(c)): return globals.get(c);
+				case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_): return null;
+				case _:
+			}
+			var item = gen.byPath.get(dot(tPath(t)));
+			if (item == null || gen.files[item.file].path == null) return null;
+			return "import(" + Printer.quote("./" + gen.files[item.file].path) + ")." + item.sym.name;
+		}
+		var dts = new Dts(ref);
+		var b = new StringBuf();
+		var keys = [for (c => p in globals) {c: c, p: p}];
+		keys.sort((a, b) -> Reflect.compare(a.p, b.p));
+		// (a class's static of the name of a namespace other externs are in (`chrome.cast`'s `media`): the namespace)
+		var namespaces = new Map<String, Bool>();
+		for (k in keys) {
+			var parts = k.p.split(".");
+			for (i in 1...parts.length) namespaces.set(parts.slice(0, i).join("."), true);
+		}
+		for (k in keys) {
+			var parts = k.p.split("."), n = parts.pop();
+			var skip = (s:String) -> namespaces.exists(k.p + "." + s);
+			if (parts.length == 0) dts.classDecl(b, k.c, "declare ", n, "", skip);
+			else {
+				b.add("declare namespace " + parts.join(".") + " {\n");
+				dts.classDecl(b, k.c, "", n, "\t", skip);
+				b.add("}\n");
+			}
+		}
+		shared.sort(Reflect.compare);
+		for (p in shared) {
+			var parts = p.split("."), n = parts.pop();
+			b.add(parts.length == 0 ? "declare var " + n + ": any;\n" : "declare namespace " + parts.join(".") + " {\n\tvar " + n + ": any;\n}\n");
+		}
+		var props = new Map<String, Bool>();
+		for (t in gen.com.types) switch t {
+			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
+				var p = Genjs.getGeneratedClassPath(c);
+				var bracket = ~/^window\[["']([A-Za-z_$][A-Za-z0-9_$]*)["']\]/;
+				if (bracket.match(p.pack.concat([p.name]).join("."))) props.set(bracket.matched(1), true);
+				if (p.pack.length > 1 && p.pack[0] == "window" && validIdent(p.pack[1])) props.set(p.pack[1], true);
+				else if (p.pack.length == 1 && p.pack[0] == "window" && validIdent(p.name)) props.set(p.name, true);
+			case _:
+		}
+		var names = [for (k in props.keys()) k];
+		names.sort(Reflect.compare);
+		if (names.length > 0) b.add("interface Window {\n" + [for (n in names) "\t" + n + ": any;\n"].join("") + "}\n");
+		// (what the included files and externs' `__init__`s declare at their top level: made global)
+		var raw = gen.modules.includeGlobals();
+		for (c in gen.externInits) for (n in gen.modules.rawGlobals(gen.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
+		raw.sort(Reflect.compare);
+		for (n in raw) b.add("declare var " + n + ": any;\n");
+		sys.io.File.saveContent(Path.join([dir, "_externs.d.ts"]), b.toString());
+	}
 }

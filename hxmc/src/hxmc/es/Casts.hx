@@ -63,7 +63,7 @@ class Casts {
 		}
 	}
 
-	// An abstract is a type of its own to TypeScript (a brand, Ts.abstractDecl), but for the std's core types and the
+	// An abstract is a type of its own to TypeScript (a brand, abstractDecl), but for the std's core types and the
 	// abstracts TypeScript could not tell apart (an extern's, a multi-type's: Map, whose values are its specializations'):
 	// as Haxe has it, a value of its underlying type goes where it is `from` it, and it where it is `to` it.
 	public static function branded(a:TAbstract):Bool {
@@ -401,7 +401,7 @@ class Casts {
 			case TAbstract({aPath: {pack: [], name: "Null"}}, [p]): sub(p);
 			case TAbstract({aPath: {pack: [], name: "EnumValue"}}, _): KEnumValue;
 			case TAbstract({aPath: {pack: [], name: "Class" | "Enum"}}, _): KType;
-			// (a brand of its own, TypeScript's: Ts.abstractDecl)
+			// (a brand of its own, TypeScript's: abstractDecl)
 			case TAbstract(a, _) if (branded(a)): KAbstract(a);
 			case TAbstract(a, params): a.aParams.length == 0 && !core.Meta.has(core.Meta.CoreType, a.aMeta) ? sub(a.aThis) : KAny;
 			case TInst({clKind: KTypeParameter(p)}, _): KParam(p.ttpName);

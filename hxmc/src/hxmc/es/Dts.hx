@@ -4,13 +4,15 @@ import core.Globals;
 import core.TType;
 import core.TFunctions.*;
 import generators.Genjs;
+import hxmc.es.Es;
+import hxmc.es.Generator;
 
 using StringTools;
 
 // Haxe's types as TypeScript's: numbers, strings, booleans, arrays, functions, structures, `T | null` for Null<T>, the
 // program's classes and enums by their names (`ref`, which notes the import a name needs; null: `any`); typedefs and
 // abstracts are what they stand for; externs and what has no TypeScript counterpart are `any`. The declarations
-// (TsDeclarations: `_externs.d.ts`, -D dts) and TypeScript's output (Ts) write them.
+// (`_externs.d.ts`: TypeScript; -D dts: writeDts) and TypeScript's output (Ts) write them.
 class Dts {
 	final ref:ModuleType->Null<String>;
 	// a structure's property as its accessor methods, which the code calls (Ts); else as the property (declarations)
@@ -177,7 +179,7 @@ class Dts {
 				(follow(p).match(TFun(_)) ? "(" + s + ")" : s) + " | null";
 			// (the runtime's, where ref names it)
 			case TAbstract(a = {aPath: {pack: [], name: "EnumValue"}}, _): ref(TAbstractDecl(a)) ?? "EnumValue";
-			// (a brand of its own, where ref names it: TypeScript's output, Ts.abstractDecl)
+			// (a brand of its own, where ref names it: TypeScript's output, abstractDecl)
 			// (any function: TypeScript's)
 			case TAbstract({aPath: {pack: ["haxe"], name: "Function"}}, _): "((...args: any[]) => any)";
 			case TAbstract(a, params) if (Casts.branded(a) && ref(TAbstractDecl(a)) != null):
@@ -200,4 +202,103 @@ class Dts {
 	}
 
 	static function hasCoreMeta(a:TAbstract):Bool return core.Meta.has(core.Meta.CoreType, a.aMeta);
+}
+
+// `<output>.d.ts`: what @:expose puts on the global object, declared (global, a namespace per path): a class, its
+// public API (and its ancestors' that are not exposed themselves), a static function, a static variable (its value
+// when it is exposed); the types they name by the paths they are exposed at, the others `any`
+function writeDts(items:Array<Item>, props:Properties, header:String, path:String) {
+	var exposedAt = new haxe.ds.ObjectMap<TClass, String>();
+	var entries:Array<{path:String, c:TClass, f:Null<TClassField>}> = [];
+	for (item in items) switch item.t {
+		case TClassDecl(c) if (fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
+			Genjs.processExpose(c.clMeta, () -> item.path, s -> {
+				if (!exposedAt.exists(c)) exposedAt.set(c, s);
+				entries.push({path: s, c: c, f: null});
+			});
+			for (f in c.clStatics) Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName, s -> entries.push({path: s, c: c, f: f}));
+		case _:
+	}
+	// (an abstract: its type, under HxTypes, at its path; the abstracts it names too)
+	var abstracts:Array<TAbstract> = [], wanted = new haxe.ds.ObjectMap<TAbstract, Bool>();
+	function ref(t:ModuleType):Null<String> return switch t {
+		case TClassDecl(c) if (exposedAt.exists(c)): exposedAt.get(c);
+		case TAbstractDecl(a) if (Casts.branded(a)):
+			if (!wanted.exists(a)) {
+				wanted.set(a, true);
+				abstracts.push(a);
+			}
+			"HxTypes." + dot(a.aPath);
+		case _: null;
+	}
+	var dts = new Dts(ref);
+	var b = new StringBuf();
+	b.add(header);
+	for (e in entries) {
+		var parts = e.path.split("."), n = parts.pop();
+		if (!Lambda.foreach(parts.concat([n]), s -> validIdent(s) && !RESERVED.exists(s))) {
+			b.add("// " + e.path + ": not a path TypeScript declares\n");
+			continue;
+		}
+		var inNs = parts.length > 0, indent = inNs ? "\t" : "", head = inNs ? "" : "declare ";
+		if (inNs) b.add("declare namespace " + parts.join(".") + " {\n");
+		if (e.f == null) dts.classDecl(b, e.c, head, n, indent, null, props, true);
+		else switch [e.f.cfKind, follow(e.f.cfType)] {
+			case [Method(_), TFun(s)]:
+				var scope = [for (p in e.f.cfParams) p.ttpName];
+				b.add(indent + head + "function " + n + dts.typeParams(e.f.cfParams, scope) + "(" + dts.args(s, scope) + "): "
+					+ dts.type(s.ret, scope) + ";\n");
+			case _:
+				b.add(indent + head + (hasClassFieldFlag(e.f, CfFinal) ? "const " : "let ") + n + ": " + dts.type(e.f.cfType, []) + ";\n");
+		}
+		if (inNs) b.add("}\n");
+	}
+	// (the abstracts: types only, of the brand `HxTypes.brand`)
+	var i = 0, branded = false, types = new StringBuf();
+	while (i < abstracts.length) {
+		var a = abstracts[i++];
+		var d = abstractDecl(a, a.aPath.name, (t, scope) -> dts.type(t, scope), ps -> dts.typeParams(ps, [for (p in ps) p.ttpName]), "HxTypes.brand");
+		if (d.branded) branded = true;
+		var parts = a.aPath.pack.copy();
+		types.add("declare namespace HxTypes" + [for (p in parts) "." + p].join("") + " {\n" + (d.values == null ? "" : "\t" + d.values + "\n") + "\ttype " + a.aPath.name + d.decl + "\n}\n");
+	}
+	if (branded) b.add("declare namespace HxTypes {\n\tconst brand: unique symbol;\n}\n");
+	b.add(types.toString());
+	sys.io.File.saveContent(path, b.toString());
+}
+
+// an abstract as TypeScript has it (Casts): its type parameters and what it is (`<T> = V & { ... };`), whether it is
+// branded; the brand of the abstract's path and of its underlying type, which tells `A<Int>` from `A<String>` (type: a
+// type's text, of the type parameters in scope; params: the type parameters'; brand: the brand symbol's name). An enum
+// abstract (Casts.enumRep): the union of its values' types, declared before it (`decl`'s `values`, ambient: of no code),
+// `$A` of its name (name)
+function abstractDecl(a:TAbstract, name:String, type:(T, Array<String>) -> String, params:TypeParams->String,
+		brand:String):{decl:String, branded:Bool, values:Null<String>} {
+	var scope = [for (p in a.aParams) p.ttpName];
+	var v = type(a.aThis, scope);
+	var to = Casts.toThis(a), from = Casts.fromThis(a), rep = Casts.enumRep(a);
+	var values:Null<String> = null, parts;
+	switch rep {
+		case null | ELiterals:
+			var lits = Casts.enumValues(a);
+			var self = lits != null ? (lits.length > 1 ? "(" + lits.join(" | ") + ")" : lits[0]) : (v.indexOf("|") >= 0 || v.indexOf("=>") >= 0 ? "(" + v + ")" : v);
+			var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(dot(a.aPath)) + ": " + v + " } }";
+			parts = [if (to && from) v else if (to) self + " & " + tag else tag];
+			if (from && !to) parts.push(v);
+		case EEnum:
+			values = "enum $" + name + " { " + [for (f in Casts.enumFields(a)) f.name + " = " + Casts.literalOf(f.c)].join(", ") + " }";
+			parts = ["$" + name];
+			if (from) parts.push(v);
+		case ESymbols:
+			values = "const $" + name + ": { " + [for (f in Casts.enumFields(a)) "readonly " + f.name + ": unique symbol;"].join(" ") + " };";
+			parts = [[for (f in Casts.enumFields(a)) "typeof $" + name + "." + f.name].join(" | ")];
+			if (from) parts.push(v);
+	}
+	// (but itself, with other type arguments (`from E<B, A>`): a type alias names itself only where TypeScript defers it)
+	for (f in a.aFrom) if (!Casts.isThis(a, f) && !follow(f).match(TAbstract(_ == a => true, _))) parts.push(type(f, scope));
+	return {
+		decl: params(a.aParams) + " = " + [for (p in parts) parts.length > 1 && p.indexOf("=>") >= 0 ? "(" + p + ")" : p].join(" | ") + ";",
+		branded: rep == null && !(to && from) || rep == ELiterals && !(to && from),
+		values: values
+	};
 }
