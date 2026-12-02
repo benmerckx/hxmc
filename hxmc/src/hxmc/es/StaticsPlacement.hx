@@ -134,7 +134,7 @@ abstract class StaticsPlacement {
 	// the files are ordered (ModuleOrder asks too)
 	public final reached = new haxe.ds.ObjectMap<TExpr, Map<Int, Bool>>();
 
-	public function reachAll() {
+	function reachAll() {
 		var l:Array<TExpr> = [];
 		for (item in gen.items) {
 			var init = initOf(item);
@@ -187,6 +187,7 @@ abstract class StaticsPlacement {
 
 	// sets each item's initInBody and inBody (and, modules, initLate, atEnd and lazy)
 	public function place() {
+		reachAll();
 		decide();
 		if (gen.options.orderReport) {
 			for (item in gen.items) {
@@ -263,6 +264,8 @@ class ModulePlacement extends StaticsPlacement {
 		return modules.runsBefore(other, item);
 
 	function decide() {
+		// (the files' order first: a file whose statics reach a file that would run after it, imported first; ModuleOrder)
+		modules.order.order();
 		for (item in gen.items) {
 			var init = StaticsPlacement.initOf(item);
 			// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)

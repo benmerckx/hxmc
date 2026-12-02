@@ -39,7 +39,12 @@ class ModuleWriter extends Generator {
 	}
 
 	// the `__init__`s that cannot run as their module does (ModulePlacement), lowered as the entry's code
-	override function lowerLateInits() {
+	override function place() {
+		super.place();
+		lowerLateInits();
+	}
+
+	function lowerLateInits() {
 		for (item in items) if (item.initLate) {
 			current = 0;
 			var init = item.cls.clInit.cfExpr;
@@ -57,12 +62,11 @@ class ModuleWriter extends Generator {
 
 	function itemFile(t:ModuleType, m:ModuleDef):Int return moduleFile(m.mPath);
 
-	override function orderFiles() order.order();
-
 	override function exp(s:St):St return st(SExport(s));
 
-	// (after the types are collected: the entry's clash with a module, the cycles of super classes, the abstracts' types)
-	override function collected() {
+	// (the types collected: the entry's clash with a module, the cycles of super classes)
+	override function collect() {
+		super.collect();
 		order.entryClash();
 		order.breakCycles();
 	}

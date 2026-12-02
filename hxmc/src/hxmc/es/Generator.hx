@@ -234,17 +234,10 @@ abstract class Generator {
 			f();
 			stop();
 		}
-		phase("collect", () -> {
-			c.collect();
-			c.collected();
-			c.collectAbstracts();
-		});
+		phase("collect", () -> c.collect());
 		phase("lower", () -> c.lowerAll());
 		phase("place", () -> {
-			c.placement.reachAll();
-			c.orderFiles();
-			c.placement.place();
-			c.lowerLateInits();
+			c.place();
 			c.name();
 		});
 		phase("write", () -> c.write());
@@ -262,15 +255,6 @@ abstract class Generator {
 	abstract function layoutNames(taken:Map<String, Bool>, named:Map<Int, Bool>, pick:(Sym, String, Map<String, Bool>) -> Void):Void;
 
 	abstract function writeFiles():Void;
-
-	// (after the types are collected)
-	function collected() {}
-
-	// (after the lowering, before the statics are placed: the files' order)
-	function orderFiles() {}
-
-	// (after the statics are placed)
-	function lowerLateInits() {}
 
 	// (the bundle: a split's initializers, functions of their captures, in its file; modules: none, its code is where it
 	// is called, splitsInline)
@@ -396,7 +380,11 @@ abstract class Generator {
 				add(t, e.ePath);
 			case _:
 		}
+		collectAbstracts();
 	}
+
+	// where the statics and `__init__`s go (StaticsPlacement)
+	function place() placement.place();
 
 	function add(t:ModuleType, p:GlobalTypePath):Item {
 		// (an abstract's implementation: the abstract's name, which has no value of its own)
