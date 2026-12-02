@@ -137,6 +137,8 @@ class Tiers {
 			lane("ThreadNatives x30 adaptive", threads(30, 0));
 			// (a nursery of a megabyte or more: parallel minor collections of @:hxmc.compact objects)
 			lane("CompactParGc x10 adaptive RT_VERIFY", threads(10, 0, "CompactParGc", true));
+			// (copying threads racing for the same objects: shared hubs, wide arrays, majors)
+			lane("ParGcStress x10 adaptive RT_VERIFY", threads(10, 0, "ParGcStress", true));
 			lane("CompactEnums x10 adaptive RT_VERIFY", threads(10, 0, "CompactEnums", true));
 			lane("HeaderEnums x10 adaptive RT_VERIFY", threads(10, 0, "HeaderEnums", true));
 			lane("cross-host", crosshost(["--targets", "linux-x86_64,linux-arm64,wasm32-wasi,linux-x86_64-glibc"].concat(cases.length > 0 ? cases : ["Unsafe", "SwitchIndex", "Regress"])));
