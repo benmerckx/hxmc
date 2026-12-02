@@ -2884,7 +2884,9 @@ class Opt {
 			var set = entry(k);
 			for (i in order[k].ins) {
 				if (i.dead) continue;
-				if (apply && i.op == SetField && i.info.young && (young(set, i.a) || neverYoung(vals[i.b]))) {
+				// (a static value needs no generational barrier, but low latency's deletion
+				// barrier keeps what the store overwrites, whatever it stores)
+				if (apply && i.op == SetField && i.info.young && (young(set, i.a) || !hxmc.ir.Lower.gcLow && neverYoung(vals[i.b]))) {
 					i.args = i.args.slice(0, i.args.length - 2);
 					i.info.young = false;
 					i.info.fresh = true;

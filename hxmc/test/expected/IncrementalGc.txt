@@ -1,3 +1,3 @@
 exit 0
-IncrementalGc.hx:124: thread 0: bad=0
-IncrementalGc.hx:124: thread 1: bad=0
+IncrementalGc.hx:151: thread 0: bad=0
+IncrementalGc.hx:151: thread 1: bad=0

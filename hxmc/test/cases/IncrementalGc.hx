@@ -4,6 +4,8 @@ import haxe.ds.Vector;
 // against what a program does while it marks: references dropped by field
 // stores (null among them), by an array's remove, pop, shift, splice and
 // resize, a Vector's blit, a map's remove and an AtomicObject's exchange,
+// by a store of a static string (no generational barrier) and by
+// Reflect.setField into a compressed field,
 // each value often held elsewhere only by a local or a young object at that
 // moment. Two threads at once; no explicit collection, so that each major
 // collection's marking runs in slices across minor collections. Under
@@ -18,6 +20,14 @@ class Item {
 		this.id = id;
 		tag = "t" + id;
 	}
+}
+
+@:hxmc.compact
+class Slot {
+	public var item:Item;
+
+	public function new(item:Item)
+		this.item = item;
 }
 
 class IncrementalGc {
@@ -44,10 +54,11 @@ class IncrementalGc {
 			map.set(i, item());
 		var cell = new haxe.atomic.AtomicObject<Item>(item());
 		var holders = [for (_ in 0...N) item()];
+		var slots = [for (_ in 0...N) new Slot(item())];
 		var bad = 0, held:Array<Item> = [];
 		for (step in 0...400000) {
 			var i = rnd(N), j = rnd(N);
-			switch rnd(10) {
+			switch rnd(12) {
 				case 0: // a field's value moved to a young holder, the field nulled
 					var h = item();
 					h.next = holders[i].next;
@@ -82,6 +93,20 @@ class IncrementalGc {
 				case 8:
 					var x = cell.exchange(holders[i]);
 					holders[i] = x;
+				case 9: // a tag held by a local alone while its field holds a static string
+					var h = holders[i];
+					var tag = h.tag;
+					h.tag = "";
+					for (_ in 0...8)
+						new Item(-1);
+					h.tag = tag;
+				case 10: // a compressed field's value dropped by Reflect, put back
+					var s = slots[i];
+					var x = s.item;
+					Reflect.setField(s, "item", null);
+					for (_ in 0...8)
+						new Item(-1);
+					Reflect.setField(s, "item", x);
 				case _:
 					holders[i].next = item();
 			}
@@ -105,6 +130,8 @@ class IncrementalGc {
 			if (h == null || h.tag != "t" + h.id) bad++;
 			if (h != null && h.next != null && h.next.tag != "t" + h.next.id) bad++;
 		}
+		for (s in slots)
+			if (s.item == null || s.item.tag != "t" + s.item.id) bad++;
 		var c = cell.load();
 		if (c == null || c.tag != "t" + c.id) bad++;
 		return 'thread $t: bad=$bad';

@@ -1197,7 +1197,8 @@ class Gc {
 		// (in parallel, the PLABs' rest: a 32nd of what they hold at most, and a PLAB per thread)
 		var room = par ? youngUsed + youngUsed / 32 + (parThreads : I64) * PLAB_BYTES : youngUsed;
 		if (low())
-			Mark.ensureSpan(room + 64);
+			// (parAlloc has no bound: a 16th more than the PLABs' worst waste, a 31st)
+			Mark.ensureSpan(room + room / 16 + 64);
 		else if (oldEnd.diff(oldPtr) < room + 64 || (Foreign.budget > 0 && Foreign.promoted >= Foreign.budget)) {
 			majorAndTime(0);
 			return;
@@ -2715,6 +2716,7 @@ class Gc {
 	@:hxmc.unsafe static function storeCompact(o:Dynamic, h:Int, v:Dynamic) {
 		var p = Mem.addr(o), x = Mem.addr(v);
 		var prev = getC(p, h);
+		GcCore.shade(prev);
 		setC(p, h, x);
 		if (inYoung(x) && !inYoung(p) && !inYoung(prev)) remember(p.add(4 * h + 1));
 	}
@@ -2768,7 +2770,8 @@ class Gc {
 	// what the last one left live, or half its limit. 1 while a major
 	// collection is on, 0 when none is (the copying collector: always 0)
 	@:hxmc.collects public static function majorSlice(budgetUs:Int):Int {
-		if (!low()) return 0;
+		// (no budget: no slice, rather than the whole cycle in one pause)
+		if (!low() || budgetUs <= 0) return low() && Mark.cycle ? 1 : 0;
 		if (!Mark.cycle) {
 			if (!Mark.idleStart()) return 0;
 			Mark.startNow = true;
