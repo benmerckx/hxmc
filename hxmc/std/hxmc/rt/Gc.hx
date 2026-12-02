@@ -2731,6 +2731,7 @@ class Gc {
 	@:hxmc.host("rt_barrier_range") @:hxmc.unsafe static function barrierRange(obj:Dynamic, from:Ptr, n:Int):Void {
 		var o = Mem.addr(obj);
 		if (inYoung(o)) return;
+		if (low() && marking != 0 && o == Mark.part) Mark.moved(from, n);
 		if (n > 16) {
 			rememberObj(o);
 			return;
@@ -3165,9 +3166,11 @@ class Gc {
 
 	@:hxmc.unsafe static function censusNow(when:Ptr) {
 		var me = Threads.self;
-		Census.run(oldStart, oldPtr, when, minorSize, oldEnd.diff(oldStart), (me.value.remCap + me.value.robjsCap : I64) * 8,
+		// (low latency: the old space up to its pages' high water, Census.from)
+		var end = low() ? Mark.top : oldPtr;
+		Census.run(oldStart, end, when, minorSize, oldEnd.diff(oldStart), (me.value.remCap + me.value.robjsCap : I64) * 8,
 			(gcCap : I64) * 16, sp.diff(me.value.base), minors, majors, nglobals);
-		Census.why(oldStart, oldPtr, globals, nglobals);
+		Census.why(oldStart, end, globals, nglobals);
 	}
 	#end
 

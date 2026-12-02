@@ -95,7 +95,11 @@ class Mark {
 		if (run < k) {
 			var last = first + k;
 			if (((last : I64) << PAGE_SHIFT) > Gc.regionBytes - Gc.minorSize) Gc.die("out of memory: the old space's region is full (RT_REGION_MB)\n");
-			if (top.ult(pageAt(last))) top = pageAt(last);
+			if (top.ult(pageAt(last))) {
+				top = pageAt(last);
+				// (the pages past the limit a core dump holds too)
+				if (Gc.oldEnd.ult(top)) Gc.dumpOld(top);
+			}
 		}
 		for (j in first...first + k)
 			Mem.setI8(pages, j, USED);
@@ -172,6 +176,27 @@ class Mark {
 
 	@:hxmc.unsafe(gc) static inline function bitOf(v:Ptr):I64
 		return (1 : I64) << ((v.diff(Gc.oldStart) >> 3).toInt() & 63);
+
+	// the first marked object whose header is at a or after it (below end),
+	// else end: the objects a cycle found live, in address order (Census
+	// after a cycle; the old space has free pages and dead objects between)
+	@:hxmc.unsafe static function nextMarked(a:Ptr, end:Ptr):Ptr {
+		var i = a.add(8).diff(Gc.oldStart) >> 3;
+		var n = end.diff(Gc.oldStart) >> 3;
+		while (i < n) {
+			var x = Mem.getI64(bits.addL((i >> 6) << 3), 0) >>> (i & 63).toInt();
+			if (x == (0 : I64)) {
+				i = (i | 63) + 1;
+				continue;
+			}
+			while (x & 1 == (0 : I64)) {
+				x = x >>> 1;
+				i++;
+			}
+			return i < n ? Gc.oldStart.addL((i << 3) - 8) : end;
+		}
+		return end;
+	}
 
 	@:hxmc.unsafe(gc) static inline function isMarked(v:Ptr):Bool
 		return (Mem.getI64(bitWord(v), 0) & bitOf(v)) != (0 : I64); // (an I64 against an Int: its low 32 bits only)
@@ -260,10 +285,49 @@ class Mark {
 	}
 
 	@:hxmc.unsafe static function drain() {
+		while (!part.isNull())
+			scanPart();
 		while (sTop > 0) {
 			sTop--;
 			scan(Mem.getPtr(stack, 8 * sTop));
 		}
+	}
+
+	// an array of references longer than PART_SLOTS, scanned by slices a
+	// part at a time (one at a time: part, its next slot partAt), so that a
+	// slice keeps its time cap however large the array
+	static inline var PART_SLOTS = 4096;
+	static var part:Ptr;
+	static var partAt:Int;
+
+	@:hxmc.unsafe static inline function greyLeft():Bool
+		return sTop > 0 || !part.isNull();
+
+	// [from, from + n) of part rewritten in place (an array's remove, splice,
+	// rotation or reverse, then rt_barrier_range; any thread): what is now
+	// below partAt, scanned already, kept, as it may have come from past it
+	// (these moves shade only what leaves the array: enough while an array is
+	// scanned whole)
+	@:hxmc.unsafe static function moved(from:Ptr, n:Int) {
+		var i = (from.diff(part) >> 3).toInt();
+		var e = i + n < partAt ? i + n : partAt;
+		while (i < e) {
+			keep(Mem.getPtr(part, 8 * i));
+			i++;
+		}
+	}
+
+	// (the slots scanned)
+	@:hxmc.unsafe static function scanPart():Int {
+		var n = nslotsOf(part), i = partAt;
+		var e = i + PART_SLOTS < n ? i + PART_SLOTS : n;
+		while (i < e) {
+			mark(Mem.getPtr(part, 8 * i));
+			i++;
+		}
+		var done = e - partAt;
+		if (e == n) part = Ptr.nil() else partAt = e;
+		return done;
 	}
 
 	@:hxmc.unsafe static function scan(o:Ptr) {
@@ -352,7 +416,7 @@ class Mark {
 		var stretch = 1 + (debt / (DEBT_UNIT : I64)).toInt();
 		if (stretch > 4) stretch = 4;
 		debt = slice(all ? (-1 : I64) : owed, all ? 0 : sliceCap * stretch);
-		if (sTop == 0) finish(0, t0) else sliceDone(t0);
+		if (!greyLeft()) finish(0, t0) else sliceDone(t0);
 	}
 
 	@:hxmc.unsafe static function sliceDone(t0:Float) {
@@ -369,11 +433,21 @@ class Mark {
 	@:hxmc.unsafe static function slice(bytes:I64, secs:Float):I64 {
 		drainBuffer();
 		var done:I64 = 0, until = secs > 0 ? Os.now() + secs : 0.0, k = 0;
-		while (sTop > 0) {
+		while (greyLeft()) {
 			if (bytes >= (0 : I64) && done >= bytes) return 0;
-			if (secs > 0 && ++k & 255 == 0 && Os.now() > until) return bytes >= (0 : I64) ? bytes - done : (0 : I64);
+			// (the time read every 256 objects, and at every part of a long array)
+			if (secs > 0 && (!part.isNull() || ++k & 255 == 0) && Os.now() > until) return bytes >= (0 : I64) ? bytes - done : (0 : I64);
+			if (!part.isNull()) {
+				done += (scanPart() : I64) * 8;
+				continue;
+			}
 			sTop--;
 			var o = Mem.getPtr(stack, 8 * sTop);
+			if (kindOf(o) == K_PARR && nslotsOf(o) > PART_SLOTS) {
+				part = o;
+				partAt = 0;
+				continue;
+			}
 			done += objBytes(o);
 			scan(o);
 		}
@@ -410,6 +484,17 @@ class Mark {
 	// marked, the sweeps, the pages with nothing marked freed
 	@:hxmc.unsafe static function finish(need:I64, t0:Float) {
 		slice(-1, 0);
+		// (a foreign peer is a root while the foreign side keeps it: decided
+		// again now, as one kept since the cycle started is no edge the
+		// barrier saw; Foreign.beforeStop read the toggles for this stop)
+		if (Foreign.npeers > 0) {
+			Gc.markRoots = true;
+			Gc.major = true;
+			Foreign.scan(false);
+			Gc.markRoots = false;
+			Gc.major = false;
+			drain();
+		}
 		if (Gc.poison) check();
 		var t1 = Gc.stats ? Os.now() : 0.0;
 		Gc.majors++;
@@ -472,6 +557,9 @@ class Mark {
 			r.str(" ms\n");
 			r.flush();
 		}
+		#if hxmc.census
+		if (Gc.census == 2) Gc.censusNow(Mem.cstr("major collection"));
+		#end
 	}
 
 	// ---- the deletion barrier's kept values (hxmc_mark_slow, Gc.shade): a
@@ -523,7 +611,7 @@ class Mark {
 		if (!cycle) return false;
 		var t0 = Os.now();
 		slice(-1, secs);
-		if (sTop == 0) finish(0, t0) else sliceDone(t0);
+		if (!greyLeft()) finish(0, t0) else sliceDone(t0);
 		return cycle;
 	}
 

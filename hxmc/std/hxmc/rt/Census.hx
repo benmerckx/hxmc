@@ -17,19 +17,19 @@ class Census {
 	static inline var K_OBJ = 0;
 	static var mapTypes:Ptr; // per type: 1 for the haxe.ds maps
 
-	static inline function ntypes():Int
+	@:hxmc.unsafe(gc) static inline function ntypes():Int
 		return Mem.getI32(Mem.sym("rt_ntypes"), 0);
 
-	static inline function nslotsOf(o:Ptr):Int
+	@:hxmc.unsafe(gc) static inline function nslotsOf(o:Ptr):Int
 		return Types.wordsAt(o, Mem.getI32(o, -8));
 
-	static inline function kindOf(o:Ptr):Int
+	@:hxmc.unsafe(gc) static inline function kindOf(o:Ptr):Int
 		return Types.kindOfWord(Mem.getI32(o, -8));
 
-	static inline function tindexOf(o:Ptr):Int
+	@:hxmc.unsafe(gc) static inline function tindexOf(o:Ptr):Int
 		return Mem.getU16(o, -8);
 
-	static inline function objSize(o:Ptr):I64
+	@:hxmc.unsafe(gc) static inline function objSize(o:Ptr):I64
 		return ((nslotsOf(o) + 1 : I64)) * 8;
 
 	static inline function r8(n:I64):I64
@@ -40,7 +40,7 @@ class Census {
 		return f / 1048576.0;
 	}
 
-	static inline function cstrEq(p:Ptr, s:String):Bool
+	@:hxmc.unsafe(gc) static inline function cstrEq(p:Ptr, s:String):Bool
 		return !p.isNull() && LibC.strcmp(p, Mem.cstr(s)) == 0;
 
 	@:hxmc.unsafe static function findMaps() {
@@ -56,7 +56,7 @@ class Census {
 		}
 	}
 
-	static inline function isMap(t:Int):Bool
+	@:hxmc.unsafe(gc) static inline function isMap(t:Int):Bool
 		return Mem.getU8(mapTypes, t) != 0;
 
 	// a type's display name into buf (at most n - 1 bytes, NUL-terminated):
@@ -163,6 +163,13 @@ class Census {
 		r.flush();
 	}
 
+	// the object at p or the next one (the old space walked from start to
+	// end): with -D hxmc.gc=low-latency, the next marked one, as the old space
+	// holds free pages and dead objects between them (a census follows a
+	// cycle, whose marks are what is live)
+	@:hxmc.unsafe static inline function from(p:Ptr, end:Ptr):Ptr
+		return #if (hxmc.gc == "low-latency") Mark.nextMarked(p, end) #else p #end;
+
 	@:hxmc.unsafe public static function run(start:Ptr, end:Ptr, when:Ptr, young:I64, oldLimit:I64, remembered:I64, gcstack:I64, shadow:I64,
 			minors:Int, majors:Int, nglobals:Int) {
 		if (mapTypes.isNull()) findMaps();
@@ -188,12 +195,12 @@ class Census {
 		var hs = LibC.malloc((hcap : I64) * 8);
 		LibC.memset(hs, 0, (hcap : I64) * 8);
 		var sDistinct:I64 = 0, sDupbytes:I64 = 0;
-		var p = start;
+		var p = from(start, end);
 		while (p.ult(end)) {
 			var o = p.add(8);
 			var t = tindexOf(o), k = kindOf(o);
 			var b = objSize(o), oc = b;
-			p = p.addL(b);
+			p = from(p.addL(b), end);
 			objs++;
 			total += b;
 			if (t >= nt) t = 0;
@@ -308,11 +315,11 @@ class Census {
 		LibC.memset(seen, 0, (words >> 3) + 1);
 		inline function bit(o:Ptr):I64
 			return o.diff(start) >> 3;
-		p = start;
+		p = from(start, end);
 		while (p.ult(end)) {
 			var o = p.add(8);
 			var t = tindexOf(o), k = kindOf(o);
-			p = p.addL(objSize(o));
+			p = from(p.addL(objSize(o)), end);
 			if (k != K_OBJ || t < Types.T_FIRST || t >= nt) continue;
 			if (isMap(t)) continue; // a map's own arrays are counted with it
 			var ty = Types.ty(t);
@@ -593,10 +600,10 @@ class Census {
 		var chain = LibC.malloc(4 * 4096);
 		var r = new Report(Mem.stack(Report.BYTES));
 		var found = 0, unreached = 0;
-		var p = start;
+		var p = from(start, end);
 		while (p.ult(end) && found < max) {
 			var o = p.add(8);
-			p = p.addL(objSize(o));
+			p = from(p.addL(objSize(o)), end);
 			if (tindexOf(o) >= ntypes()) continue;
 			tname(tindexOf(o), buf, 512);
 			if (LibC.strcmp(buf, want) != 0) continue;
