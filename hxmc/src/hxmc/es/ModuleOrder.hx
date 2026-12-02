@@ -242,7 +242,6 @@ class ModuleOrder {
 		}
 		var own = gen.files[0].deps;
 		var fixes:Array<Int> = [];
-		gen.placement.reachAll();
 		function fix() {
 			fixes = [];
 			for (round in 0...20) {

@@ -14,6 +14,7 @@ import generators.Genjs;
 import hxmc.es.Splits;
 import hxmc.es.Options;
 import hxmc.es.Es;
+import hxmc.es.StaticsPlacement;
 
 using StringTools;
 
@@ -166,13 +167,14 @@ class Generator {
 				bundler = new Bundler(this, b);
 				modules = null;
 				ts = null;
+				placement = new BundledPlacement(this);
 			case Modules(kind):
 				bundler = null;
 				modules = kind == Hot ? new HotWriter(this) : new ModuleWriter(this);
 				ts = kind == Ts ? new TypeScript(this) : null;
+				placement = new ModulePlacement(this);
 		}
 		ext = ts != null ? ".ts" : ".js";
-		placement = new StaticsPlacement(this);
 		accessors = new Accessors(this);
 		splitImports = new SplitImports(this);
 		for (s in splits.splits) {
@@ -243,8 +245,10 @@ class Generator {
 		});
 		phase("lower", () -> c.lowerAll());
 		phase("place", () -> {
+			c.placement.reachAll();
 			if (c.modules != null) c.modules.order.order();
 			c.placement.place();
+			if (c.modules != null) c.modules.lowerLateInits();
 			c.name();
 		});
 		phase("write", () -> c.write());

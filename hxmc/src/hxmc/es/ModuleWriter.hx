@@ -21,14 +21,35 @@ class ModuleWriter {
 	final moduleFiles = new Map<String, Int>();
 	// the order in which the files run, simulated (ModuleOrder)
 	public final finished = new Map<Int, Int>();
-	// the `__init__`s the entry runs (StaticsPlacement)
-	public final lateInits:Array<St> = [];
+	// the `__init__`s the entry runs (ModulePlacement, lowerLateInits)
+	final lateInits:Array<St> = [];
 
 	public function new(gen:Generator) {
 		this.gen = gen;
 		order = new ModuleOrder(gen);
 		// (the entry is the main module's file, when they have one path)
 		gen.files[0].path = Path.withoutDirectory(gen.com.file);
+	}
+
+	// whether file a has run when file b runs (the order simulated: ModuleOrder)
+	public function runsBefore(a:Int, b:Int):Bool {
+		var x = finished.get(a), y = finished.get(b);
+		return x != null && y != null && x < y;
+	}
+
+	// the `__init__`s that cannot run as their module does (ModulePlacement), lowered as the entry's code
+	public function lowerLateInits() {
+		for (item in gen.items) if (item.initLate) {
+			gen.current = 0;
+			var init = item.cls.clInit.cfExpr;
+			lateInits.push(st(SComment(item.path + ".__init__")));
+			for (s in initStatements(gen.lowerNow(lower -> {
+				lower.prepare(init);
+				lower.statements(init);
+			}, true)))
+				lateInits.push(s);
+		}
+		gen.current = 0;
 	}
 
 	// (after the types are collected: the entry's clash with a module, the cycles of super classes, the abstracts' types)
