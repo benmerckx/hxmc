@@ -89,7 +89,7 @@ abstract class StaticsPlacement {
 			if (gen.splitCalls.exists(e)) return;
 			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
 			// object's class)
-			if (gen.ts != null && inFn > 0) switch e.eexpr {
+			if (gen.typed && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
 					var a = Casts.enumOfValue(e.etype);
 					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
@@ -134,7 +134,7 @@ abstract class StaticsPlacement {
 	// the files are ordered (ModuleOrder asks too)
 	public final reached = new haxe.ds.ObjectMap<TExpr, Map<Int, Bool>>();
 
-	public function reachAll() {
+	function reachAll() {
 		var l:Array<TExpr> = [];
 		for (item in gen.items) {
 			var init = initOf(item);
@@ -185,8 +185,9 @@ abstract class StaticsPlacement {
 		return true;
 	}
 
-	// sets each item's initInBody and inBody (and, modules, initLate and atEnd)
+	// sets each item's initInBody and inBody (and, modules, initLate, atEnd and lazy)
 	public function place() {
+		reachAll();
 		decide();
 		if (gen.options.orderReport) {
 			for (item in gen.items) {
@@ -252,10 +253,19 @@ class BundledPlacement extends StaticsPlacement {
 // that cannot run as its module does runs in the entry, before the main code (ModuleWriter.lowerLateInits)
 @:access(hxmc.es.Generator)
 class ModulePlacement extends StaticsPlacement {
+	final modules:ModuleWriter;
+
+	public function new(modules:ModuleWriter) {
+		super(modules);
+		this.modules = modules;
+	}
+
 	function runsBefore(other:Int, item:Int):Bool
-		return gen.modules.runsBefore(other, item);
+		return modules.runsBefore(other, item);
 
 	function decide() {
+		// (the files' order first: a file whose statics reach a file that would run after it, imported first; ModuleOrder)
+		modules.order.order();
 		for (item in gen.items) {
 			var init = StaticsPlacement.initOf(item);
 			// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
@@ -263,9 +273,11 @@ class ModulePlacement extends StaticsPlacement {
 			if (init != null && !item.initInBody) item.initLate = !ready(item, init);
 			for (f in item.statics) item.inBody.set(f, !StaticsPlacement.valued(f) || ready(item, f.cfExpr));
 		}
-		// (a static that waits only for its file's classes (a class after its own): assigned after them, in order)
-		for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
-			item.atEnd.set(f, true);
+		// (a static that waits only for its file's classes (a class after its own): assigned after them, in order; lazy
+		// otherwise)
+		for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f)) {
+			if (readyAtEnd(item, f.cfExpr)) item.atEnd.set(f, true) else item.lazy.set(f, true);
+		}
 	}
 
 	// whether what e reaches is initialized once item's file's classes are: another file's that has run, one of its own
@@ -294,7 +306,7 @@ class ModulePlacement extends StaticsPlacement {
 			var other = gen.items[i];
 			if (other.file != item.file) {
 				if (!runsBefore(other.file, item.file))
-					out.push(other.path + (gen.modules.finished.exists(other.file) ? " (runs after)" : " (not run)"));
+					out.push(other.path + (modules.finished.exists(other.file) ? " (runs after)" : " (not run)"));
 			} else if (i > item.index) out.push(other.path + " (declared after)");
 			else if (!other.initInBody || Lambda.exists(other.statics, f -> !other.inBody.get(f))) out.push(other.path + " (not ready)");
 		}
