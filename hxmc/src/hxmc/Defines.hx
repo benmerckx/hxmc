@@ -25,7 +25,7 @@ class Defines {
 		});
 		core.DefineRegistry.all.push({
 			key: "hxmc.gc",
-			doc: "The collector's old space: copying (the default: a major collection copies what is live, with the world stopped; best throughput), or low-latency (natively: marked incrementally in slices, with a deletion barrier on every reference store; docs/plans/low-latency-gc.md, in progress).",
+			doc: "The collector's old space: copying (the default: a major collection copies what is live, with the world stopped; best throughput), or low-latency (native targets only, an error on wasm32-wasi: marked incrementally in slices, with a deletion barrier on every reference store; docs/plans/low-latency-gc.md).",
 			flags: [core.DefineRegistry.DefineParameter.HasParam("copying | low-latency")]
 		});
 		core.DefineRegistry.all.push({

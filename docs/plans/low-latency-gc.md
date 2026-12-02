@@ -255,6 +255,10 @@ Later, two steps toward OCaml 5:
 
 ## wasm32
 
+Not done, by choice: the mode is native only and the define an error on
+wasm32-wasi ([hxmc.md](../hxmc.md#the-collector), "Low latency"). What
+follows was the plan, kept for if it is wanted.
+
 wasm32 has its own collector (`rt/wasm/Gc.hx`: copying minors, a major
 that compacts in place or copies when memory holds it) and no threads.
 Pauses there are a browser's frame too, so the same mode applies, minus
@@ -302,7 +306,8 @@ Left:
 5. **`compact()`** and fragmentation in `GcStats`; the cycle's figures in
    `GcStats`.
 6. **Parallel slices** (the helpers marking), then **concurrent marking**.
-7. **wasm32**, and Windows run (built for, not run).
+Windows runs it (x86-64 and arm64, CI's test jobs, the stress lanes
+too), with serial copying. wasm32 keeps its copying collector (above).
 
 ## Open questions
 
