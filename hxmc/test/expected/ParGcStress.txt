@@ -1,0 +1,5 @@
+exit 0
+ParGcStress.hx:151: thread 0: bad=0 kept=942
+ParGcStress.hx:151: thread 1: bad=0 kept=942
+ParGcStress.hx:151: thread 2: bad=0 kept=942
+ParGcStress.hx:151: thread 3: bad=0 kept=942

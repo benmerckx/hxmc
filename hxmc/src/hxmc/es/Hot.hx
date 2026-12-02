@@ -6,9 +6,9 @@ import haxe.io.Path;
 
 // -D hxmc.js.hot (es-modules): what a build has of the program that a running one can take without starting again
 // (docs/js.md, "Hot reload"). Each build writes, beside the entry, `_hx_hot.json`: each declaration as named parts with
-// their hashes (a class's methods, fields, constructor; an enum's constructors; ...: Chunk.hotPatch names them), the
+// their hashes (a class's methods, fields, constructor; an enum's constructors; ...: HotWriter.hotPatch names them), the
 // names each file exports, and the runtime's parts. The next build compares its own with them: what changed in each
-// declaration, which Chunk.hotPatch turns into a patch (`_hx_hot/<n>.js`) or into a reason to start again.
+// declaration, which HotWriter.hotPatch turns into a patch (`_hx_hot/<n>.js`) or into a reason to start again.
 //
 // The record is of the program running: after a patch, of the files and the runtime as the program loaded them,
 // which a patch does not change.

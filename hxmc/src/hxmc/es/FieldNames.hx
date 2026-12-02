@@ -56,6 +56,8 @@ class FieldNames implements FieldSink {
 	public final kept = new StringMap<String>();
 
 	final com:Gctx;
+	// (-D hxmc.js.minify.fields=debug: `name_`, readable)
+	final debug:Bool;
 	final uses = new StringMap<Int>();
 	final kids = new Map<TClass, Array<TClass>>();
 	final sharedClasses = new Map<TClass, Bool>();
@@ -76,11 +78,13 @@ class FieldNames implements FieldSink {
 	// (the report: which reflection fires, where)
 	final hits = new StringMap<Bool>();
 
-	public function new(com:Gctx) {
+	// (runtime: the runtime's source, js.Hx)
+	public function new(com:Gctx, runtime:String, debug:Bool) {
+		this.debug = debug;
 		this.com = com;
 		families();
 		for (k in KEEP) keep(k, "JavaScript reads it");
-		for (p in Runtime.PARTS) words(p.code, "the runtime's code");
+		words(runtime, "the runtime's code");
 		for (f in com.includeFiles) words(sys.io.File.getContent(f.file), "an included file");
 		for (t in com.types) switch t {
 			case TClassDecl(c):
@@ -148,7 +152,7 @@ class FieldNames implements FieldSink {
 	// after the lowering (Lower.prepare: visit): the short names, the most used the shortest
 	public function finish() {
 		// (a name passed around as a string, to reflection somewhere: kept)
-		for (k in strings.keys()) if (hxmc.es.Es.EsTools.validIdent(k)) keep(k, "a string constant");
+		for (k in strings.keys()) if (hxmc.es.Es.validIdent(k)) keep(k, "a string constant");
 		// (what the generic code lets out: what its calls and instances give it, until no more does)
 		why = "given to generic code that lets it out";
 		var n = -1;
@@ -160,14 +164,12 @@ class FieldNames implements FieldSink {
 		// (a namespace's names that are not its own: the global namespace's)
 		var locals = [for (_ in nsUses) new Array<String>()];
 		for (ns in 0...nsUses.length) for (k => c in nsUses[ns]) if (local(ns, k)) locals[ns].push(k) else uses.set(k, (uses.exists(k) ? uses.get(k) : 0) + c);
-		var names = [for (k in uses.keys()) if (!kept.exists(k) && hxmc.es.Es.EsTools.validIdent(k)) k];
+		var names = [for (k in uses.keys()) if (!kept.exists(k) && hxmc.es.Es.validIdent(k)) k];
 		inline function byUse(m:StringMap<Int>) return (a:String, b:String) -> {
 			var d = m.get(b) - m.get(a);
 			d != 0 ? d : Reflect.compare(a, b);
 		}
 		names.sort(byUse(uses));
-		// (-D hxmc.js.minify.fields=debug: `name_`, readable)
-		var debug = Gctx.definedValueSafe(com, "hxmc.js.minify.fields") == "debug";
 		function assign(l:Array<String>, into:StringMap<String>, avoid:String->Bool, ns = -1) {
 			var i = 0;
 			for (k in l) {
@@ -176,7 +178,7 @@ class FieldNames implements FieldSink {
 					// (a namespace's: `name_<ns>`)
 					s = k + "_" + (ns < 0 ? "" : Std.string(ns));
 					while (kept.exists(s) || uses.exists(s)) s += "_";
-				} else do s = Chunk.shortName(i++) while (kept.exists(s) || hxmc.es.Es.EsTools.RESERVED.exists(s) || avoid(s));
+				} else do s = Bundler.shortName(i++) while (kept.exists(s) || hxmc.es.Es.RESERVED.exists(s) || avoid(s));
 				into.set(k, s);
 			}
 		}
@@ -252,7 +254,7 @@ class FieldNames implements FieldSink {
 		for (k in w.keys()) keep(k, reason);
 	}
 
-	// rtti's `__meta__` (Chunk: Texpr.buildMetadata): its names, those of the fields it describes, read by name
+	// rtti's `__meta__` (Generator: Texpr.buildMetadata): its names, those of the fields it describes, read by name
 	function meta(t:ModuleType) {
 		function keys(e:TExpr) {
 			switch e.eexpr {
@@ -331,7 +333,7 @@ class FieldNames implements FieldSink {
 	final enumNsOf = new Map<TEnum, Int>();
 	final nsEnum:Array<Bool> = [];
 	// whether the program reads an enum's constructors' names (`js.Hx.constructs`: Std.string, Type.enumConstructor),
-	// which Chunk gives `declareEnum` apart then
+	// which Generator gives `declareEnum` apart then
 	public var constructsRead(default, null) = false;
 
 	function newNs(st:Bool, en:Bool):Int {
@@ -426,10 +428,10 @@ class FieldNames implements FieldSink {
 
 	// whether name is one of namespace ns's own: no field of it is unified with a structure, nor is it kept
 	function local(ns:Int, name:String):Bool {
-		if (nsEnum[ns]) return !kept.exists(name) && hxmc.es.Es.EsTools.validIdent(name);
+		if (nsEnum[ns]) return !kept.exists(name) && hxmc.es.Es.validIdent(name);
 		// (read as a structure's anywhere, `(untyped x).name` too, which the typer does not unify: maybe a class's)
 		if (accessed.exists(name)) return false;
-		if (kept.exists(name) || !hxmc.es.Es.EsTools.validIdent(name)) return false;
+		if (kept.exists(name) || !hxmc.es.Es.validIdent(name)) return false;
 		var g = nsGlobal[ns];
 		if (g == null) {
 			// (its names unified with structures, an extern's: once per namespace)
@@ -1142,7 +1144,7 @@ private enum Note {
 	OnString(s:String);
 }
 
-// What a field's code tells of the fields' names, read apart (a lowering's, in parallel: Chunk.Lowering), for FieldNames to
+// What a field's code tells of the fields' names, read apart (a lowering's, in parallel: Lowering), for FieldNames to
 // take in the program's order (replay)
 class FieldLog implements FieldSink {
 	final notes:Array<Note> = [];

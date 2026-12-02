@@ -13,12 +13,11 @@ import core.Texpr;
 import generators.Gctx;
 import generators.Genjs;
 import hxmc.es.Es;
-import hxmc.es.Es.EsTools.*;
 
 using core.ds.VectorTools;
 
 // What a lowering needs from the program, which it may not change (lowerings run in parallel): its answers are
-// references (Ref) Chunk resolves as it prints, and what the lowering used, recorded (Chunk.Unit, which Chunk replays
+// references (Ref) Generator resolves as it prints, and what the lowering used, recorded (Lowering, which Generator replays
 // in the program's order once all are lowered: the files' imports, the runtime's parts, the names in use).
 interface Resolve {
 	// a type as a value (its binding, an extern's native path)
@@ -84,8 +83,6 @@ class Lower {
 	// (TypeScript) whether to cast, the class whose code it is (what it may read of others' protected fields), the
 	// return type of the function lowered
 	final ts:Bool;
-	// (es-modules: an abstract's constructor `A.new`, its implementation the abstract's object: staticName)
-	final modules:Bool;
 	public var cls:Null<TClass> = null;
 	// (TypeScript) the class whose constructor is lowered (`readonly` fields written there as they are), the functions' depth
 	public var ctorOf:Null<TClass> = null;
@@ -96,13 +93,12 @@ class Lower {
 		this.com = com;
 		this.r = r;
 		this.ts = r.ts();
-		this.modules = Gctx.definedValueSafe(com, "hxmc.js") == "es-modules";
 	}
 
-	// a static's name in the output: an abstract's constructor's `new` (es-modules: `A.new(...)`, as Haxe writes `new A(...)`;
-	// the typer's `_hx_new` elsewhere)
-	public static function staticName(modules:Bool, c:TClass, f:TClassField):String
-		return modules && c.clKind.match(KAbstractImpl(_)) && hasClassFieldFlag(f, CfAbstractConstructor) ? "new" : f.cfName;
+	// a static's name in the output: an abstract's constructor's `new` (`A.new(...)`, as Haxe writes `new A(...)`; the
+	// typer's `_hx_new`)
+	public static function staticName(c:TClass, f:TClassField):String
+		return c.clKind.match(KAbstractImpl(_)) && hasClassFieldFlag(f, CfAbstractConstructor) ? "new" : f.cfName;
 
 	// ------------------------------------------------------------------ entry points
 
@@ -880,7 +876,7 @@ class Lower {
 				var o = r.type(TClassDecl(c), p);
 				// (TypeScript: std's extern of a global by another name (`@:native("Error") V8Error`) has what its type does not)
 				if (ts && r.stdExtern(c) && renamed(c)) o = any(o);
-				var n = staticName(modules, c, f);
+				var n = staticName(c, f);
 				stored(f, ts && !hasClassFieldFlag(f, CfPublic) && !visible(c, f, null) && !o.def.match(EAs(_)) ? ex(EFriend(o, n), p) : field(o, n, NStatic(c), p));
 			case TField(_, FEnum(en, ef)) if (ts && gadtCtor(en, ef) && !follow(ef.efType).match(TFun(_))):
 				any(enumValue(en, ef, e.etype, p));
@@ -1117,7 +1113,7 @@ class Lower {
 		}
 		// (TypeScript: as the function takes them; a generic enum's constructor as a function, of which TypeScript infers
 		// none of the type arguments from the other's)
-		// (an abstract's method: its `this` the abstract, as Chunk.abstractThis declares it)
+		// (an abstract's method: its `this` the abstract, as TsWriter.staticMethod declares it)
 		var self = switch callee.eexpr {
 			case TField(_, FStatic({clKind: KAbstractImpl(a)}, cf)) if (ts && hasClassFieldFlag(cf, CfImpl) && !hasClassFieldFlag(cf, CfAbstractConstructor)
 				&& Casts.branded(a)):

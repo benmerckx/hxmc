@@ -24,24 +24,26 @@ generator writes ([Reflection](#reflection)).
 | Define | Effect |
 | --- | --- |
 | `hxmc.js=es` / `es-modules` | the generator and its mode |
-| `hxmc.js.minify` | minified output: short names for types, module fields and locals, no whitespace the code does without ([Minifying](#minifying)) |
+| `hxmc.js.minify` | (`es`) minified output: short names for types, module fields and locals, no whitespace the code does without ([Minifying](#minifying)) |
 | `hxmc.js.minify=aside` | (`es`) the program as it is, and beside it the minified one: `<output>.min.js`, its splits `<name>_<hash>.min.js` |
-| `hxmc.js.minify.fields` | (`es`, with `hxmc.js.minify`) the fields get short names too ([Fields' names](#fields-names)); an error with `es-modules` |
+| `hxmc.js.minify.fields` | (`es`, with `hxmc.js.minify`) the fields get short names too ([Fields' names](#fields-names)) |
 | `hxmc.js.minify.fields=debug` | the fields renamed readably (`x` to `x_`, in a family's namespace `x_<n>`), with or without `hxmc.js.minify` |
-| `hxmc.js.minify.fields_report` | prints the names kept and why (`=names`: each name) |
-| `hxmc.js.hash-length=<n>` | the digits of the hash in a split file's name (8) |
-| `hxmc.js.chunk-base=<expression>` | the address split files are loaded relative to, as a JavaScript expression (default: the main file's) |
+| `hxmc.js.minify.fields_report` | (with `hxmc.js.minify.fields`) prints the names kept and why (`=names`: each name) |
+| `hxmc.js.hash-length=<n>` | (`es`) the digits of the hash in a split file's name (8) |
+| `hxmc.js.chunk-base=<expression>` | (`es`) the address split files are loaded relative to, as a JavaScript expression (default: the main file's) |
 | `hxmc.js.order_report` | prints the statics and `__init__`s that run after the types, the modules the entry runs first, the lazy statics and the classes moved to files of their own |
 | `hxmc.js.properties=off` | properties stay their accessor methods ([Properties](#properties)) |
-| `hxmc.js.properties_report` | prints what became of each property |
-| `hxmc.js.hot` | (`es-modules`, not minified; an error with TypeScript's output) each build can patch the program already running from the previous one ([Hot reload](#hot-reload)) |
+| `hxmc.js.properties_report` | prints what became of each property (not with `hxmc.js.properties=off`) |
+| `hxmc.js.hot` | (`es-modules`, not with TypeScript's output) each build can patch the program already running from the previous one ([Hot reload](#hot-reload)) |
 | `dts` | (`es`) `<output>.d.ts`, declaring what `@:expose` puts on the global object ([Modules](#modules)) |
 | `js-source-map`, `source-map`, `--debug` | a source map beside each file ([Source maps](#source-maps)) |
 | `source-map=inline` | the source map in the file, as a `data:` URL |
 | `source-map-content` | the sources' text in the maps |
+| `hxmc.js.serial` / `hxmc.js.parallel` | the lowerings one after the other / in parallel even with `-D disable-parallelism` (one or the other) |
 | `js-enums-as-arrays` | ignored: an enum's values are objects ([Enums](#enums)) |
 
-Defines are spelled with `-` or `_` alike.
+Defines are spelled with `-` or `_` alike. They are read once, before typing (`hxmc/src/hxmc/es/Options.hx`): one
+marked (`es`) given with `es-modules`, or a combination the table rules out, is an error there.
 
 ## Splitting
 
@@ -232,7 +234,10 @@ program reads:
 The symbols are `Symbol.for("haxe.<name>")`, so two Haxe programs on one page
 read each other's values. The runtime `$hx` holds them and the helpers the
 code uses (`bind`, `declareEnum`, `interface`, `load`, `expose`, the
-iterators), and only those: it is source, one function per helper.
+iterators), and only those. It is written in Haxe, as the class `js.Hx`
+(`hxmc/portable/hxmc-es/js/Hx.hx`): the generator writes the fields the
+program uses, plus the fields those read, as the program's code (minified
+with it). Where a field's untyped code reads others, `@:needs` names them.
 
 The rest of reflection reads JavaScript itself:
 
@@ -488,7 +493,8 @@ An abstract's implementation is an object of its functions, not a class
 constants assigned after it, in order, as a class's static initializers run;
 TypeScript's output has the abstract as a type of the same name beside it
 ([TypeScript](#typescript)). One an object cannot hold (#private storage, lazy
-statics, a static block) stays a class, its type `A.Self`.
+statics, a static block) stays a class, its type `A.Self`. The bundle has
+them so too (`const A = { ... }`), its constructor `A.new(...)` as well.
 
 So statics run as their modules load, in the order of the modules, rather than
 all of them after all `__init__`s as in a single file; where Haxe's order puts
@@ -521,9 +527,9 @@ module's variable assigned from another module fails: an import is read-only.
 ### TypeScript
 
 An output named `.ts` (`--js out/main.ts`, `es-modules`) makes the modules
-TypeScript (`hxmc/src/hxmc/es/Ts.hx`), which node runs as it is (type
-stripping) and which `tsc` checks with `strict` but `strictNullChecks` (Haxe
-lets a `Null<T>` be a `T` without a check):
+TypeScript (`hxmc/src/hxmc/es/TsWriter.hx`, its types `Ts.hx`), which node
+runs as it is (type stripping) and which `tsc` checks with `strict` but
+`strictNullChecks` (Haxe lets a `Null<T>` be a `T` without a check):
 
 - the files are `.ts` and import `.ts`; `_hx.ts` is typed;
 - a class has its type parameters (with their constraints) and declares its
@@ -569,7 +575,7 @@ lets a `Null<T>` be a `T` without a check):
   (`export const Level = { ... }`, in JavaScript too). A `switch` on another
   branded value is on it as `any`, which its cases (literals) compare with. Not the std's core types, a
   multi-type's (`Map`), an extern's, one over `Dynamic`, `haxe.Rest`. Its
-  constructor is `A.new(...)` (es-modules; the typer's `_hx_new` in the bundle), a
+  constructor is `A.new(...)` (the typer's `_hx_new`), a
   generic abstract's functions of its type parameters (`first<T>(this1$: Pair<T>):
   T`), which calls pass as Haxe has them. Its
   methods take their `this` as the abstract (`next(this1$: Id)`), their code

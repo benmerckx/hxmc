@@ -2,6 +2,7 @@ package hxmc.es;
 
 import core.TType;
 import core.TFunctions.*;
+import hxmc.es.Es;
 
 // Where a value of one Haxe type goes where Haxe accepted it but TypeScript would not (`untyped` code, a cast, a
 // GADT's type parameter, an extern's signature): the lowering marks it (JAs), TypeScript's output casts it
@@ -9,6 +10,23 @@ import core.TFunctions.*;
 // booleans, classes, enums and type parameters are TypeScript's to compare, structures and functions are assumed
 // to agree, as Haxe's do.
 class Casts {
+	// (an enum abstract's value in its object) its literal, TypeScript: as its own type (`0 as $A.X`, a declared enum's member;
+	// `0 as unknown as typeof $A.X`, a unique symbol), or itself (Casts.ELiterals). name: the abstract's, field: the value's
+	public static function enumConstEx(a:TAbstract, c:TConstant, name:String, field:String):Ex {
+		var lit = ex(switch c {
+			case TInt(i): ENum(Std.string(i));
+			case TFloat(s): ENum(s);
+			case TString(s): EStr(s);
+			case TBool(b): EBool(b);
+			case _: ENull;
+		});
+		return switch Casts.enumRep(a) {
+			case EEnum: ex(EAsType(lit, "$" + name + "." + field));
+			case ESymbols: ex(EAsType(ex(EAsType(lit, "unknown")), "typeof $" + name + "." + field));
+			case _: lit;
+		}
+	}
+
 	// whether a value of type `from` needs a cast to go where `to` is expected
 	public static function need(from:T, to:T, depth = 0):Bool {
 		// (recursive types: as far as it matters)
@@ -45,7 +63,7 @@ class Casts {
 		}
 	}
 
-	// An abstract is a type of its own to TypeScript (a brand, Ts.abstractDecl), but for the std's core types and the
+	// An abstract is a type of its own to TypeScript (a brand, abstractDecl), but for the std's core types and the
 	// abstracts TypeScript could not tell apart (an extern's, a multi-type's: Map, whose values are its specializations'):
 	// as Haxe has it, a value of its underlying type goes where it is `from` it, and it where it is `to` it.
 	public static function branded(a:TAbstract):Bool {
@@ -383,7 +401,7 @@ class Casts {
 			case TAbstract({aPath: {pack: [], name: "Null"}}, [p]): sub(p);
 			case TAbstract({aPath: {pack: [], name: "EnumValue"}}, _): KEnumValue;
 			case TAbstract({aPath: {pack: [], name: "Class" | "Enum"}}, _): KType;
-			// (a brand of its own, TypeScript's: Ts.abstractDecl)
+			// (a brand of its own, TypeScript's: abstractDecl)
 			case TAbstract(a, _) if (branded(a)): KAbstract(a);
 			case TAbstract(a, params): a.aParams.length == 0 && !core.Meta.has(core.Meta.CoreType, a.aMeta) ? sub(a.aThis) : KAny;
 			case TInst({clKind: KTypeParameter(p)}, _): KParam(p.ttpName);

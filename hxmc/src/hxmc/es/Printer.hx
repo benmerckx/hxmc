@@ -60,9 +60,9 @@ class Printer {
 
 	// (the end of an identifier at i, of identifiers joined by `.`, of `(...)` at i; -1: none)
 	static function ident(s:String, i:Int):Int {
-		if (i >= s.length || !EsTools.identStart(StringTools.fastCodeAt(s, i))) return -1;
+		if (i >= s.length || !identStart(StringTools.fastCodeAt(s, i))) return -1;
 		i++;
-		while (i < s.length && EsTools.identPart(StringTools.fastCodeAt(s, i))) i++;
+		while (i < s.length && identPart(StringTools.fastCodeAt(s, i))) i++;
 		return i;
 	}
 
@@ -94,17 +94,17 @@ class Printer {
 	var indent = 0;
 	// (TypeScript) the types of the declarations, `as any`, `// @ts-ignore` before untyped code
 	public var types:Null<Ts.Types> = null;
-	// (modules) a split's call: its imports, the pattern of what its code takes of them (Chunk.splitImport)
+	// (modules) a split's call: its imports, the pattern of what its code takes of them (SplitImports.splitImport)
 	public var splitImport:Null<Int->{load:String, pattern:String}> = null;
 	// (minified) a Haxe field's name as printed (FieldNames)
 	public var fieldName:Null<String->Ns->String> = null;
-	// a reference as the output has it (Chunk.refEx)
+	// a reference as the output has it (Generator.refEx)
 	public var ref:Null<(Ref, Null<core.Globals.Pos>)->Ex> = null;
-	// (modules) a binding's name in the file printed, where it imports it by another (Chunk.nameIn)
+	// (modules) a binding's name in the file printed, where it imports it by another (Generator.nameIn)
 	public var bind:Null<Sym->String> = null;
-	// an accessor's call as its property's family has it (Chunk.accessorEx)
+	// an accessor's call as its property's family has it (Accessors.accessorEx)
 	public var accessor:Null<(TClassField, Ex, Bool)->Ex> = null;
-	// a property's storage as its family has it (Chunk.backedEx)
+	// a property's storage as its family has it (Accessors.backedEx)
 	public var backed:Null<(TClassField, Ex)->Ex> = null;
 	// (-D js-source-map) the map the printed text is marked for (SourceMap)
 	public var smap:Null<SourceMap> = null;
@@ -189,6 +189,15 @@ class Printer {
 	function typeOf(s:Sym):String return types == null || s.type == null ? "" : ": " + types.type(s.type);
 
 	public function statement(s:St):Void {
+		switch s.def {
+			case SBlank:
+				blank();
+				return;
+			case SGroup(body):
+				statements(body);
+				return;
+			case _:
+		}
 		// (TypeScript: a statement with untyped code unchecked, each of its lines; not where a line may be in a
 		// template literal's)
 		if (types != null && s.def.match(SExpr(_) | SVar(_) | SReturn(_) | SThrow(_)) && hasRaw(s)) {
@@ -355,6 +364,8 @@ class Printer {
 				if (!tight) for (l in text.split("\n")) line("// " + l);
 			case SRaw(code):
 				for (l in code.split("\n")) buf.add(tabs(indent) + l + "\n");
+			case SBlank | SGroup(_):
+				statement(s);
 		}
 	}
 
@@ -472,7 +483,7 @@ class Printer {
 		}
 	}
 
-	// a reference as what it is (Chunk.refEx)
+	// a reference as what it is (Generator.refEx)
 	function deref(e:Ex):Ex return switch e.def {
 		case ERef(r): ref(r, e.pos);
 		case EAccessor(a, c, d): deref(accessor == null ? c : accessor(a, c, d));
@@ -494,7 +505,7 @@ class Printer {
 	// e where an expression of at least precedence `min` may stand
 	public function expr(e:Ex, min:Int):String return paren(e, min);
 
-	static inline function word(c:String):Bool return c.length == 1 && EsTools.identPart(StringTools.fastCodeAt(c, 0));
+	static inline function word(c:String):Bool return c.length == 1 && identPart(StringTools.fastCodeAt(c, 0));
 
 	// a binary operator between its operands: spaced, or (tight) where tokens would merge (`a - -b`, `x in y`)
 	function binary(sa:String, op:String, sb:String):String {
@@ -547,7 +558,7 @@ class Printer {
 				object(o) + "." + (n != name ? mark(e.pos, name) : "") + n;
 			case EFieldName(name, ns): quote(fname(name, ns));
 			case EPrivate(o, name): object(o) + (hot ? "[" + privateSymbol(name) + "]" : ".#" + name);
-			case EFriend(o, name): types == null && EsTools.validIdent(name) ? object(o) + "." + name : object(o) + "[" + quote(name) + "]";
+			case EFriend(o, name): types == null && validIdent(name) ? object(o) + "." + name : object(o) + "[" + quote(name) + "]";
 			case EIndex(o, k): object(o) + "[" + expr(k, SEQ) + "]";
 			case ECall(f, args): callee(f) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";
 			case ENew(c, args): "new " + newCallee(c) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";

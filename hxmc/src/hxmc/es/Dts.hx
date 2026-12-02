@@ -4,112 +4,38 @@ import core.Globals;
 import core.TType;
 import core.TFunctions.*;
 import generators.Genjs;
+import hxmc.es.Es;
+import hxmc.es.Generator;
 
 using StringTools;
 
-// TypeScript declarations of a module's file, for the modules output (-D hxmc.js=modules
-// -D dts): `pack/Module.d.ts` beside `pack/Module.js`, declaring what the file exports, by
-// the generated names (`pack_A`) and by the types' own (`A`). Types are TypeScript's view of
-// Haxe's: numbers, strings, booleans, arrays, functions, structures, `T | null` for Null<T>,
-// the program's classes and enums by their declarations; typedefs and abstracts are what they
-// stand for; externs and what has no TypeScript counterpart is `any`.
+// Haxe's types as TypeScript's: numbers, strings, booleans, arrays, functions, structures, `T | null` for Null<T>, the
+// program's classes and enums by their names (`ref`, which notes the import a name needs; null: `any`); typedefs and
+// abstracts are what they stand for; externs and what has no TypeScript counterpart are `any`. The declarations
+// (`_externs.d.ts`: TypeScript; -D dts: writeDts) and TypeScript's output (Ts) write them.
 class Dts {
-	// (hxmc.es.Ts) a structure's property as its accessor methods: the thread's (printers run in parallel)
-	public static var accessors(get, set):Bool;
+	final ref:ModuleType->Null<String>;
+	// a structure's property as its accessor methods, which the code calls (Ts); else as the property (declarations)
+	final accessors:Bool;
 
-	static final accessorsOf = new sys.thread.Tls<Bool>();
-
-	static function get_accessors():Bool return accessorsOf.value == true;
-
-	static function set_accessors(v:Bool):Bool return accessorsOf.value = v;
-
-	// the declarations of a module's types; ref: the name a type's code is reachable by in the
-	// file (null: none, `any`), noting the import it needs
-	public static function module(types:Array<ModuleType>, ref:ModuleType->Null<String>):String {
-		var b = new StringBuf();
-		for (t in types) switch t {
-			case TClassDecl(c) if (!hasClassFlag(c, CExtern) && !c.clKind.match(KModuleFields(_) | KAbstractImpl(_))):
-				classDecl(b, c, ref);
-			case TEnumDecl(e) if (!hasEnumFlag(e, EnExtern)):
-				enumDecl(b, e, ref);
-			case _:
-		}
-		return b.toString();
+	public function new(ref:ModuleType->Null<String>, accessors = false) {
+		this.ref = ref;
+		this.accessors = accessors;
 	}
-
-	// an enum: a class per constructor (`E$C`, declared only: the runtime's are unnamed), the enum's
-	// type their union, discriminated by `_hx_name` and `_hx_index`, and its value the root with the constructors
-	// as statics. A constructor's own type parameters (GADT) are its class's, `any` in the union.
-	static function enumDecl(b:StringBuf, e:TEnum, ref:ModuleType->Null<String>) {
-		var n = ref(TEnumDecl(e));
-		if (n == null) return;
-		var t = enumTypes(e, n, ref);
-		b.add(t.decls);
-		b.add("export declare const " + n + ": " + t.value + ";\n");
-	}
-
-	// an enum's (named n) declarations (its constructors' classes, its type) and its value's type
-	public static function enumTypes(e:TEnum, n:String, ref:ModuleType->Null<String>):{decls:String, value:String} {
-		var b = new StringBuf();
-		var names = [for (c in e.eConstrs.names()) c];
-		names.sort((a, b) -> e.eConstrs.find(a).efIndex - e.eConstrs.find(b).efIndex);
-		var own = [for (p in e.eParams) p.ttpName];
-		var union = [], statics = [];
-		for (c in names) {
-			var f = e.eConstrs.find(c);
-			// (a constructor's parameter of an enum's name is the enum's)
-			var extra = [for (p in f.efParams) if (!own.contains(p.ttpName)) p.ttpName];
-			var params = own.concat(extra);
-			var scope = params;
-			var tp = params.length == 0 ? "" : "<" + params.join(", ") + ">";
-			var cls = n + "$" + c;
-			b.add("declare abstract class " + cls + tp + " extends EnumValue {\n\treadonly _hx_name: \"" + c + "\";\n\treadonly _hx_index: " + f.efIndex + ";\n");
-			// (the type arguments, which TypeScript compares only where a member uses them: declared, never set)
-			if (params.length > 0) b.add("\treadonly _hx_type?: [" + params.join(", ") + "];\n");
-			var sig = switch follow(f.efType) {
-				case TFun(s):
-					for (a in s.args) b.add("\treadonly " + Genjs.ident(a.name) + ": " + type(a.type, ref, scope) + ";\n");
-					s;
-				case _: null;
-			}
-			b.add("}\n");
-			union.push(cls + (params.length == 0 ? "" : "<" + own.concat([for (_ in extra) "any"]).join(", ") + ">"));
-			statics.push("\treadonly " + c + ": " + if (sig == null) cls + (params.length == 0 ? "" : "<" + [for (_ in params) "any"].join(", ") + ">") + ";" else {
-				// (the enum's arguments of the type it makes: a GADT's own, `Expr<Int>`)
-				var made = switch follow(sig.ret) {
-					case TEnum(_, ps) if (ps.length == own.length && params.length > 0): "<" + [for (p in ps) type(p, ref, scope)].concat(extra).join(", ") + ">";
-					case _: tp;
-				}
-				var a = "(" + args(sig, ref, scope) + "): " + cls + made;
-				"{ " + tp + a + "; new " + tp + a + "; readonly prototype: " + cls + (params.length == 0 ? "" : "<" + [for (_ in params) "any"].join(", ") + ">") + " };";
-			});
-		}
-		var tp = own.length == 0 ? "" : "<" + own.join(", ") + ">";
-		b.add("export declare type " + n + tp + " = " + (union.length == 0 ? "never" : union.join(" | ")) + ";\n");
-		return {decls: b.toString(), value: "(abstract new () => EnumValue) & {\n\treadonly __ename__: string;\n\treadonly __constructs__: string[];\n" + statics.join("\n") + "\n}"};
-	}
-
-	// _hx.d.ts: the runtime's enum types (Enums)
-	public static final RUNTIME = "export declare abstract class EnumValue {
-	readonly _hx_index: number;
-	readonly _hx_name: string;
-	__params__(): unknown[];
-}
-";
 
 	// head: before `class` (`export declare `, `declare `, `` in a namespace); name: the declared name (else ref's)
 	// (props: the properties JavaScript has as accessors, which it declares as properties, not their accessor methods)
-	public static function classDecl(b:StringBuf, c:TClass, ref:ModuleType->Null<String>, head = "export declare ", ?name:String, indent = "",
+	public function classDecl(b:StringBuf, c:TClass, head = "export declare ", ?name:String, indent = "",
 			?skip:String->Bool, ?props:Properties, inherit = false) {
 		var n = name != null ? name : ref(TClassDecl(c));
 		if (n == null) return;
 		var isExtern = hasClassFlag(c, CExtern);
 		var scope = [for (p in c.clParams) p.ttpName];
-		var params = typeParams(c.clParams, ref, scope);
+		var params = typeParams(c.clParams, scope);
 		var iface = hasClassFlag(c, CInterface);
 		b.add(indent + head + (iface ? "interface " : "class ") + n + params);
 		var sup = c.clSuper != null ? ref(TClassDecl(c.clSuper.cls)) : null;
-		if (sup != null) b.add(" extends " + sup + typeArgs(c.clSuper.params, ref, scope));
+		if (sup != null) b.add(" extends " + sup + typeArgs(c.clSuper.params, scope));
 		// (inherit: an ancestor of no name here, the program's own: its members the class's; an extern's are not declared)
 		var inherited:Array<TClassField> = [];
 		if (sup == null && inherit && !isExtern) {
@@ -121,24 +47,24 @@ class Dts {
 		}
 		var impls = [for (i in c.clImplements) {
 			var r = ref(TClassDecl(i.cls));
-			if (r != null) r + typeArgs(i.params, ref, scope);
+			if (r != null) r + typeArgs(i.params, scope);
 		}];
 		// (a class implements its interfaces as Haxe checks them; TypeScript's checks differ, as for
 		// properties: interfaces extend theirs only)
 		if (impls.length > 0 && iface) b.add((sup != null ? ", " : " extends ") + impls.join(", "));
 		b.add(" {\n");
 		if (c.clConstructor != null && !iface) for (f in [c.clConstructor].concat(c.clConstructor.cfOverloads)) switch follow(f.cfType) {
-			case TFun(s): b.add(indent + "\tconstructor(" + args(s, ref, scope) + ");\n");
+			case TFun(s): b.add(indent + "\tconstructor(" + args(s, scope) + ");\n");
 			case _:
 		}
-		for (f in c.clFields) member(b, f, false, ref, scope, isExtern, indent, props);
-		for (f in inherited) member(b, f, false, ref, scope, false, indent, props);
-		if (!iface) for (f in c.clStatics) if (skip == null || !skip(f.cfName)) member(b, f, true, ref, scope, isExtern, indent, props);
+		for (f in c.clFields) member(b, f, false, scope, isExtern, indent, props);
+		for (f in inherited) member(b, f, false, scope, false, indent, props);
+		if (!iface) for (f in c.clStatics) if (skip == null || !skip(f.cfName)) member(b, f, true, scope, isExtern, indent, props);
 		b.add(indent + "}\n");
 	}
 
 	// (an extern's: by its native name, with its overloads, but its inline methods, which JavaScript has not)
-	static function member(b:StringBuf, f:TClassField, isStatic:Bool, ref:ModuleType->Null<String>, scope:Array<String>, isExtern = false,
+	function member(b:StringBuf, f:TClassField, isStatic:Bool, scope:Array<String>, isExtern = false,
 			indent = "", ?props:Properties) {
 		if (!hasClassFieldFlag(f, CfPublic) && !isExtern) return;
 		// (the program's property: a JS accessor, its name's, or its accessor methods, and its storage, if it has one)
@@ -158,27 +84,27 @@ class Dts {
 			b.add(indent + "\t" + (isStatic ? "static " : ""));
 			switch [f.cfKind, follow(f.cfType)] {
 				case [Method(_), TFun(s)]:
-					b.add(name + typeParams(f.cfParams, ref, scope) + "(" + args(s, ref, scope) + "): " + type(s.ret, ref, scope) + ";\n");
+					b.add(name + typeParams(f.cfParams, scope) + "(" + args(s, scope) + "): " + type(s.ret, scope) + ";\n");
 				// (one written only in the class, its constructor, or not at all: `final`, `(get, never)`, `(default, null)`)
 				case [Var({vWrite: AccNever | AccNo | AccCtor | AccInline}), _]:
-					b.add("readonly " + name + ": " + type(f.cfType, ref, scope) + ";\n");
+					b.add("readonly " + name + ": " + type(f.cfType, scope) + ";\n");
 				case _:
-					b.add(name + ": " + type(f.cfType, ref, scope) + ";\n");
+					b.add(name + ": " + type(f.cfType, scope) + ";\n");
 			}
 		}
 	}
 
 	// (with their constraints: `T extends A & B`)
-	public static function typeParams(ps:TypeParams, ref:ModuleType->Null<String>, scope:Array<String>):String
+	public function typeParams(ps:TypeParams, scope:Array<String>):String
 		return ps.length == 0 ? "" : "<" + [for (p in ps) p.ttpName + switch getConstraints(p) {
 			case c if (c.length == 0): "";
-			case c: " extends " + [for (t in c) type(t, ref, scope)].join(" & ");
+			case c: " extends " + [for (t in c) type(t, scope)].join(" & ");
 		}].join(", ") + ">";
 
-	public static function typeArgs(ps:TParams, ref, scope):String return ps.length == 0 ? "" : "<" + [for (p in ps) type(p, ref, scope)].join(", ") + ">";
+	public function typeArgs(ps:TParams, scope:Array<String>):String return ps.length == 0 ? "" : "<" + [for (p in ps) type(p, scope)].join(", ") + ">";
 
 	// (TypeScript's rules: distinct names, nothing required after an optional one)
-	public static function args(s:TSignature, ref, scope, depth = 0):String {
+	public function args(s:TSignature, scope:Array<String>, depth = 0):String {
 		var out = [], seen = new Map<String, Bool>(), optional = false;
 		for (i in 0...s.args.length) {
 			var a = s.args[i], n = safeName(a.name);
@@ -190,12 +116,12 @@ class Dts {
 				case TAbstract({aPath: {pack: ["haxe"], name: "Rest"}}, [p]): p;
 				case _: null;
 			} : null;
-			out.push(rest != null ? "..." + n + ": Array<" + type(rest, ref, scope, depth) + ">" : n + (optional ? "?" : "") + ": " + type(a.type, ref, scope, depth));
+			out.push(rest != null ? "..." + n + ": Array<" + type(rest, scope, depth) + ">" : n + (optional ? "?" : "") + ": " + type(a.type, scope, depth));
 		}
 		return out.join(", ");
 	}
 
-	static function safeName(n:String):String return n == "" || Genjs.isKeyword(n) || hxmc.es.Es.EsTools.RESERVED.exists(n) || !Genjs.validJsIdent(n) ? "_" + n.replace("$", "_") : n;
+	static function safeName(n:String):String return n == "" || Genjs.isKeyword(n) || hxmc.es.Es.RESERVED.exists(n) || !Genjs.validJsIdent(n) ? "_" + n.replace("$", "_") : n;
 
 	// whether Haxe bound m to the structure of the fields code read off it, m being free
 	public static function openStructure(m:core.TType.TMono):Bool {
@@ -203,9 +129,9 @@ class Dts {
 		return false;
 	}
 
-	public static function type(t:T, ref:ModuleType->Null<String>, scope:Array<String>, depth = 0):String {
+	public function type(t:T, scope:Array<String>, depth = 0):String {
 		if (depth > 20) return "any";
-		inline function sub(t) return type(t, ref, scope, depth + 1);
+		inline function sub(t) return type(t, scope, depth + 1);
 		return switch t {
 			// (a free one, or one Haxe bound to the structure of the fields code read off it (an open structure, a free one's
 			// guess), no type; any other, its type)
@@ -215,7 +141,7 @@ class Dts {
 			// (what the code iterates with $getIterator: an array too)
 			case TType({tPath: {pack: [], name: "Iterable"}}, [p]): "(" + sub(follow(t)) + " | Array<" + sub(p) + ">)";
 			case TType(_, _): sub(follow(t));
-			case TFun(s): "(" + args(s, ref, scope, depth + 1) + ") => " + sub(s.ret);
+			case TFun(s): "(" + args(s, scope, depth + 1) + ") => " + sub(s.ret);
 			// (`{}`: an object of any fields, as Haxe has it)
 			case TAnon(a) if (a.aFields.isEmpty()): "any";
 			// (a class itself, an abstract's implementation: its constructor)
@@ -253,7 +179,7 @@ class Dts {
 				(follow(p).match(TFun(_)) ? "(" + s + ")" : s) + " | null";
 			// (the runtime's, where ref names it)
 			case TAbstract(a = {aPath: {pack: [], name: "EnumValue"}}, _): ref(TAbstractDecl(a)) ?? "EnumValue";
-			// (a brand of its own, where ref names it: TypeScript's output, Ts.abstractDecl)
+			// (a brand of its own, where ref names it: TypeScript's output, abstractDecl)
 			// (any function: TypeScript's)
 			case TAbstract({aPath: {pack: ["haxe"], name: "Function"}}, _): "((...args: any[]) => any)";
 			case TAbstract(a, params) if (Casts.branded(a) && ref(TAbstractDecl(a)) != null):
@@ -276,4 +202,103 @@ class Dts {
 	}
 
 	static function hasCoreMeta(a:TAbstract):Bool return core.Meta.has(core.Meta.CoreType, a.aMeta);
+}
+
+// `<output>.d.ts`: what @:expose puts on the global object, declared (global, a namespace per path): a class, its
+// public API (and its ancestors' that are not exposed themselves), a static function, a static variable (its value
+// when it is exposed); the types they name by the paths they are exposed at, the others `any`
+function writeDts(items:Array<Item>, props:Properties, header:String, path:String) {
+	var exposedAt = new haxe.ds.ObjectMap<TClass, String>();
+	var entries:Array<{path:String, c:TClass, f:Null<TClassField>}> = [];
+	for (item in items) switch item.t {
+		case TClassDecl(c) if (fieldsModule(c) == null && !hasClassFlag(c, CInterface)):
+			Genjs.processExpose(c.clMeta, () -> item.path, s -> {
+				if (!exposedAt.exists(c)) exposedAt.set(c, s);
+				entries.push({path: s, c: c, f: null});
+			});
+			for (f in c.clStatics) Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName, s -> entries.push({path: s, c: c, f: f}));
+		case _:
+	}
+	// (an abstract: its type, under HxTypes, at its path; the abstracts it names too)
+	var abstracts:Array<TAbstract> = [], wanted = new haxe.ds.ObjectMap<TAbstract, Bool>();
+	function ref(t:ModuleType):Null<String> return switch t {
+		case TClassDecl(c) if (exposedAt.exists(c)): exposedAt.get(c);
+		case TAbstractDecl(a) if (Casts.branded(a)):
+			if (!wanted.exists(a)) {
+				wanted.set(a, true);
+				abstracts.push(a);
+			}
+			"HxTypes." + dot(a.aPath);
+		case _: null;
+	}
+	var dts = new Dts(ref);
+	var b = new StringBuf();
+	b.add(header);
+	for (e in entries) {
+		var parts = e.path.split("."), n = parts.pop();
+		if (!Lambda.foreach(parts.concat([n]), s -> validIdent(s) && !RESERVED.exists(s))) {
+			b.add("// " + e.path + ": not a path TypeScript declares\n");
+			continue;
+		}
+		var inNs = parts.length > 0, indent = inNs ? "\t" : "", head = inNs ? "" : "declare ";
+		if (inNs) b.add("declare namespace " + parts.join(".") + " {\n");
+		if (e.f == null) dts.classDecl(b, e.c, head, n, indent, null, props, true);
+		else switch [e.f.cfKind, follow(e.f.cfType)] {
+			case [Method(_), TFun(s)]:
+				var scope = [for (p in e.f.cfParams) p.ttpName];
+				b.add(indent + head + "function " + n + dts.typeParams(e.f.cfParams, scope) + "(" + dts.args(s, scope) + "): "
+					+ dts.type(s.ret, scope) + ";\n");
+			case _:
+				b.add(indent + head + (hasClassFieldFlag(e.f, CfFinal) ? "const " : "let ") + n + ": " + dts.type(e.f.cfType, []) + ";\n");
+		}
+		if (inNs) b.add("}\n");
+	}
+	// (the abstracts: types only, of the brand `HxTypes.brand`)
+	var i = 0, branded = false, types = new StringBuf();
+	while (i < abstracts.length) {
+		var a = abstracts[i++];
+		var d = abstractDecl(a, a.aPath.name, (t, scope) -> dts.type(t, scope), ps -> dts.typeParams(ps, [for (p in ps) p.ttpName]), "HxTypes.brand");
+		if (d.branded) branded = true;
+		var parts = a.aPath.pack.copy();
+		types.add("declare namespace HxTypes" + [for (p in parts) "." + p].join("") + " {\n" + (d.values == null ? "" : "\t" + d.values + "\n") + "\ttype " + a.aPath.name + d.decl + "\n}\n");
+	}
+	if (branded) b.add("declare namespace HxTypes {\n\tconst brand: unique symbol;\n}\n");
+	b.add(types.toString());
+	sys.io.File.saveContent(path, b.toString());
+}
+
+// an abstract as TypeScript has it (Casts): its type parameters and what it is (`<T> = V & { ... };`), whether it is
+// branded; the brand of the abstract's path and of its underlying type, which tells `A<Int>` from `A<String>` (type: a
+// type's text, of the type parameters in scope; params: the type parameters'; brand: the brand symbol's name). An enum
+// abstract (Casts.enumRep): the union of its values' types, declared before it (`decl`'s `values`, ambient: of no code),
+// `$A` of its name (name)
+function abstractDecl(a:TAbstract, name:String, type:(T, Array<String>) -> String, params:TypeParams->String,
+		brand:String):{decl:String, branded:Bool, values:Null<String>} {
+	var scope = [for (p in a.aParams) p.ttpName];
+	var v = type(a.aThis, scope);
+	var to = Casts.toThis(a), from = Casts.fromThis(a), rep = Casts.enumRep(a);
+	var values:Null<String> = null, parts;
+	switch rep {
+		case null | ELiterals:
+			var lits = Casts.enumValues(a);
+			var self = lits != null ? (lits.length > 1 ? "(" + lits.join(" | ") + ")" : lits[0]) : (v.indexOf("|") >= 0 || v.indexOf("=>") >= 0 ? "(" + v + ")" : v);
+			var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(dot(a.aPath)) + ": " + v + " } }";
+			parts = [if (to && from) v else if (to) self + " & " + tag else tag];
+			if (from && !to) parts.push(v);
+		case EEnum:
+			values = "enum $" + name + " { " + [for (f in Casts.enumFields(a)) f.name + " = " + Casts.literalOf(f.c)].join(", ") + " }";
+			parts = ["$" + name];
+			if (from) parts.push(v);
+		case ESymbols:
+			values = "const $" + name + ": { " + [for (f in Casts.enumFields(a)) "readonly " + f.name + ": unique symbol;"].join(" ") + " };";
+			parts = [[for (f in Casts.enumFields(a)) "typeof $" + name + "." + f.name].join(" | ")];
+			if (from) parts.push(v);
+	}
+	// (but itself, with other type arguments (`from E<B, A>`): a type alias names itself only where TypeScript defers it)
+	for (f in a.aFrom) if (!Casts.isThis(a, f) && !follow(f).match(TAbstract(_ == a => true, _))) parts.push(type(f, scope));
+	return {
+		decl: params(a.aParams) + " = " + [for (p in parts) parts.length > 1 && p.indexOf("=>") >= 0 ? "(" + p + ")" : p].join(" | ") + ";",
+		branded: rep == null && !(to && from) || rep == ELiterals && !(to && from),
+		values: values
+	};
 }

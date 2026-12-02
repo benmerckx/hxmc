@@ -334,11 +334,13 @@ class ModuleCache {
 		var outside = s.inCallback > 0 && s.typingStack.length == 0;
 		if (!outside && s.callbackDepCount == 0) return;
 		var k = mdep.mExtra.mSign + "|" + key(mdep.mPath);
+		// (read before taking the cache's lock, so the two locks are never held together)
+		var had = outside && depOf(m, mdep.mId) != null;
 		mutex.acquire();
 		var l = s.callbackDeps.get(m);
 		if (outside) {
 			// (not when its typing had added it already)
-			if (!m.mExtra.mDeps.exists(mdep.mId) && (l == null || !l.exists(k))) {
+			if (!had && (l == null || !l.exists(k))) {
 				if (l == null) s.callbackDeps.set(m, l = new Map());
 				l.set(k, true);
 				s.callbackDepCount++;
@@ -349,6 +351,19 @@ class ModuleCache {
 		} else if (l != null && l.remove(k))
 			s.callbackDepCount--;
 		mutex.release();
+	}
+
+	// m's dependency on the module with this id, or null. The hook runs on
+	// the filters' threads too: two types of one module filtered at once both
+	// add dependencies to that module (the exception filter adds one on
+	// haxe.Exception). TFunctions.addDependency writes them under its mutex,
+	// so they are read under it here: a read during a write is a race (the
+	// map's "concurrent map read and map write")
+	static function depOf(m:ModuleDef, id:Int):Null<ModuleDep> {
+		core.TFunctions.addDependencyMutex.acquire();
+		var d = m.mExtra.mDeps.get(id);
+		core.TFunctions.addDependencyMutex.release();
+		return d;
 	}
 
 	// (a macro's edge outranks another origin, a definition a lookup)
@@ -372,7 +387,7 @@ class ModuleCache {
 	static function macroEdge(s:ModuleCacheState, m:ModuleDef, mdep:ModuleDef, origin:ModuleDepOrigin) {
 		var r = macroRank(origin);
 		if (r == 0) {
-			var old = m.mExtra.mDeps.get(mdep.mId);
+			var old = depOf(m, mdep.mId);
 			if (old == null) return;
 			origin = old.mdOrigin;
 			r = macroRank(origin);

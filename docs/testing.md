@@ -196,7 +196,7 @@ a release is published only when all of them pass.
 | `site`, `playground` | yes | the website, and `make site-check` in Chromium, Firefox and WebKit |
 | `llvm` | no | the nightly and dispatches only: the corpus with the LLVM back end (`-D hxmc.llvm`) on linux-x86_64, linux-arm64 and macos-arm64 |
 | `upstream-tests` | no | the nightly and dispatches only: upstream's compiler-side suite (RunCi `macro`) and `IpcStress` |
-| `publish-npm` | | after every gate: the seven packages at one version (the six platform packages, then `@hxmc/cli`), names, versions and optional dependencies checked, with provenance through npm's trusted publishing; on `v*` tags as `latest`, from main as `<version>-nightly.<date>.<commit>` tagged `next` |
+| `publish-npm` | | after every gate: the eight packages at one version (the six platform packages, then `@hxmc/cli` and `@hxmc/source`), names, versions and dependencies checked, with provenance through npm's trusted publishing; on `v*` tags as `latest`, from main as `<version>-nightly.<date>.<commit>` tagged `next` and `latest`. Each package's trusted publisher must allow npm dist-tag operations |
 | `release`, `pages` | | the nightly release or a tagged release; the website from main |
 
 **What runs when.** Main, tags, the nightly schedule (02:41 UTC) and

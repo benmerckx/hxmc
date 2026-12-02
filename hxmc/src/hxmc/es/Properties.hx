@@ -20,7 +20,7 @@ import core.Meta;
 // method's result may be another), an accessor taken as a value, named dynamically (through a structure, Dynamic,
 // untyped code, a string), dynamic, kept (@:keep) or exposed (@:expose).
 //
-// The families come from the types; what the code does with the accessors, from the lowerings (Chunk.Lowering notes it,
+// The families come from the types; what the code does with the accessors, from the lowerings (Lowering notes it,
 // the replay tells it here); `decide` settles it before anything is assembled or printed, which then only asks.
 // (Reflect.getProperty and setProperty find the JS accessor by the property's name: such properties are not in
 // `$hx.properties`.)
@@ -264,7 +264,7 @@ class Properties {
 		if (f != null && f.excluded == null) f.excluded = why;
 	}
 
-	// whether a property has storage its family may give a #private field (Chunk asks before `decide`)
+	// whether a property has storage its family may give a #private field (Generator asks before `decide`)
 	public inline function mayBack(p:TClassField):Bool return storage.exists(p);
 
 	// what the families are, once all the code has told
