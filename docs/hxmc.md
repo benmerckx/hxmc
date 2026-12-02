@@ -494,6 +494,71 @@ unless free memory holds the copy: [WebAssembly](#memory)).
   object, a major collection every few rounds) and `CompactParGc`, with
   `RT_VERIFY=1`: `make check`'s lanes `ParGcStress x10 adaptive RT_VERIFY`
   and `CompactParGc x10 adaptive RT_VERIFY`.
+- **Low latency** (`-D hxmc.gc=low-latency`, natively: Linux, macOS and
+  Windows, x86-64 and arm64; the plan and what is left:
+  [plans/low-latency-gc.md](plans/low-latency-gc.md)): the
+  old space's objects never move, and a major collection marks in slices
+  rather than copying in one pause (`hxmc.rt.Mark`). The region is pages
+  of 32 KB: a minor collection promotes into a span of free pages taken
+  whole (room for all it may copy: its copies stay contiguous, as its
+  scans need), a large object a thread allocates gets pages of its own,
+  and nothing moves after. A cycle starts after a minor collection
+  (the nursery empty) once the old space reaches its limit: the roots
+  marked grey. Each minor collection after it marks what it promoted
+  black (not scanned: a cycle ends), then the values the deletion
+  barrier kept, then grey objects: twice what it promoted, at most
+  `RT_SLICE_MS` (5 ms; what a capped slice owes stretches the next
+  one's cap, up to four times). An array of more than 4096 references
+  is scanned 4096 at a time, the clock read after each part, so a slice
+  keeps its cap however long the array. Once none is left, with the world
+  still stopped: the foreign peers the foreign side keeps now marked as
+  roots again (one it took back during the cycle is no edge the barrier
+  saw), the finalisers of what is unmarked queued and what they reach
+  marked, weak slots, native handles and foreign peers swept against the
+  marks (`Gc.collectedIn`, `survived`, `survivor`), and the pages with
+  nothing marked freed (each marked object made its pages live; no dead
+  object is visited). Past half again the limit a slice finishes the
+  cycle. `hxmc.NativeGc.majorSlice(budgetUs)` gives a cycle a slice of
+  the program's idle time (helder between frames), and starts one once
+  the old space holds half again what the last left live, or half its
+  limit; `collect(true)` finishes one whole. `RT_INCREMENTAL=0` marks
+  in one pause; `RT_OLD_FLOOR_MB` (64, both collectors) is the least
+  limit (tests: cycles more often). `RT_CENSUS` (`-D hxmc.census`)
+  counts the objects the last cycle marked (`Mark.nextMarked`: the
+  region holds free pages and dead objects between them), and a core
+  dump holds the region up to its pages' high water. On Windows a
+  collection copies serially (no processor count there yet), which this
+  mode does not need. **wasm32-wasi** keeps its copying collector, and
+  the define is an error there: `rt/wasm/Gc.hx` is its own collector,
+  over linear memory that only grows (a free page could not go back to
+  the system: `memory.grow` has no inverse and there is no decommit),
+  with a shadow stack and one thread, whose major collection already
+  compacts in place; `NativeGc.majorSlice` returns 0 there.
+  The **deletion barrier** (snapshot at the beginning): every store of a
+  reference into an object that may be old, null included, tests
+  `rt_marking` after the store and, while it is set, calls
+  `hxmc_mark_slow` with the value it overwrote (`MemLower.markBarrier`);
+  the value is kept in a buffer threads take chunks of with an atomic
+  addition, which each slice empties. The runtime's own stores that drop
+  references shade what they drop (`GcCore.shade`, `shadeRange`: an
+  array's remove, pop, splice, cut and blit, `Reflect.deleteField`,
+  `AtomicObject`), and so does a read of a weak slot or of a foreign peer.
+  `RT_VERIFY=1` marks again from the roots at each cycle's end and stops
+  the program if anything reachable was not marked (`Mark.check`; the
+  barrier switched off, `IncrementalGc` fails it every run). The
+  corpus' `*Low` cases (the GC cases again with the mode),
+  `IncrementalGc` (threads dropping references every way while cycles
+  mark), `ForeignPeersLow` (peers taken back by the foreign side while a
+  cycle marks), and the lanes `IncrementalGcLow x10 256K RT_VERIFY` and
+  `ParGcStressLow x10 adaptive RT_VERIFY` (`make check`, and CI's test
+  job on each of the six machines: `Check --only ... --repeat 10`). Costs: the barrier, 10%
+  more code (the self-build's tool, 24.8 to 27.3 MB) and 1 to 4% more
+  time; pages that keep dead objects until they are free (the
+  self-build: 740 MB marked in 950 MB of pages, peak RSS 1.23 to 1.44 GB).
+  helder's window on the HTML Standard (the perf lane, an M4): the
+  longest pause 181-199 ms to 24 ms, the pauses of the interactions
+  400-422 ms to 43-49 ms all told, load to the first frame 6% longer,
+  peak RSS 10% more.
 - **Publication**: a store of a reference into an object, array or static
   is a release store (`MIns.release`), so a thread that reads the reference
   also sees the object's initialisation, as OCaml guarantees the reference

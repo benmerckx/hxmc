@@ -112,6 +112,7 @@ class NArray {
 		if (k != kindOf(ss)) return false;
 		var es = k >= AK_BOOL ? 1 : k == AK_I32 ? 4 : 8;
 		var to = Mem.addr(ds).add(es * di);
+		if (k == AK_PTR) GcCore.shadeRange(to, n);
 		LibC.memmove(to, Mem.addr(ss).add(es * si), (es * n : I64));
 		if (k == AK_PTR) C.Leaf.rt_barrier_range(ds, to, n);
 		return true;

@@ -283,6 +283,9 @@ class MemLower extends MirWriter {
 				-1;
 			case GetField if (o.compact):
 				decompress(loadM(Opt.MField, I32, 4, r(x.a), 4 * o.loc));
+			case SetField if (o.compact && o.flag && !o.fresh && hxmc.ir.Lower.gcLow):
+				storeNull(Opt.MField, 4, op2(Add, I64, r(x.a), lconst32(4 * o.loc)), compress(r(x.b)));
+				-1;
 			case SetField if (o.compact && (o.flag || o.fresh)):
 				// (null, or into a young object: no barrier; the store publishing what it stores)
 				storeM(Opt.MField, 4, r(x.a), 4 * o.loc, compress(r(x.b)), -1, 1, !o.flag);
@@ -297,6 +300,9 @@ class MemLower extends MirWriter {
 				-1;
 			case GetField:
 				o.t == TVoid ? iconst(0) : access(x, Load, Opt.MField, r(x.a), -1, o.loc, o.t);
+			case SetField if (o.t.match(TRef(_)) && o.flag && !o.fresh && hxmc.ir.Lower.gcLow):
+				storeNull(Opt.MField, 8, op2(Add, I64, r(x.a), lconst32(8 * o.loc)), r(x.b));
+				-1;
 			case SetField if (!o.t.match(TRef(_)) || o.flag):
 				access(x, Store, Opt.MField, r(x.a), r(x.b), o.loc, o.t);
 				-1;
@@ -450,7 +456,7 @@ class MemLower extends MirWriter {
 	function storeSlot(o:Int, loc:Int, t:Ty, v:Int, isNull:Bool) {
 		switch t {
 			case TRef(_):
-				if (isNull) storeM(Opt.MField, 8, o, 8 * loc, v) else setPtr(o, op2(Add, I64, o, lconst32(8 * loc)), v, Opt.MField);
+				if (isNull && hxmc.ir.Lower.gcLow) storeNull(Opt.MField, 8, op2(Add, I64, o, lconst32(8 * loc)), v) else if (isNull) storeM(Opt.MField, 8, o, 8 * loc, v) else setPtr(o, op2(Add, I64, o, lconst32(8 * loc)), v, Opt.MField);
 			case TF64 | TI64 | TId: storeM(Opt.MField, 8, o, 8 * loc, v);
 			case TVoid:
 			case _: storeM(Opt.MField, 4, o, 4 * loc, v);
@@ -478,6 +484,7 @@ class MemLower extends MirWriter {
 	function setPtr(obj:Int, slot:Int, val:Int, cls = 0, last = true) {
 		var prev = loadM(cls, I64, 8, slot, 0);
 		storeM(cls, 8, slot, 0, val, -1, 1, true);
+		if (hxmc.ir.Lower.gcLow) markBarrier(prev);
 		var ys = youngStart, size = youngSize;
 		if (ys < 0) {
 			ys = loadM(Opt.MCallOnly, I64, 8, symAddr("rt_young_start"), 0);
@@ -523,6 +530,7 @@ class MemLower extends MirWriter {
 		var cls = Opt.MField;
 		var prev = decompress(loadM(cls, I32, 4, slot, 0));
 		storeM(cls, 4, slot, 0, compress(val), -1, 1, true);
+		if (hxmc.ir.Lower.gcLow) markBarrier(prev);
 		var ys = youngStart, size = youngSize;
 		if (ys < 0) {
 			ys = loadM(Opt.MCallOnly, I64, 8, symAddr("rt_young_start"), 0);
@@ -545,6 +553,30 @@ class MemLower extends MirWriter {
 		jmp(done);
 		seal(done);
 		cur = done;
+	}
+
+	// the deletion barrier (hxmc.ir.Lower.gcLow): while the collector marks
+	// (rt_marking), the value a store overwrites is shaded (hxmc_mark_slow
+	// keeps what is in the old space and unmarked), so that what was reachable
+	// when marking started is marked (docs/plans/low-latency-gc.md)
+	function markBarrier(prev:Int) {
+		var slow = newBlock(), done = newBlock();
+		slow.cold = true;
+		br(cmp(CNe, loadM(Opt.MCallOnly, I32, 4, symAddr("rt_marking"), 0), iconst(0)), slow, done);
+		seal(slow);
+		cur = slow;
+		call("hxmc_mark_slow", vector(prev), Void);
+		jmp(done);
+		seal(done);
+		cur = done;
+	}
+
+	// a store of null into an object that may be old: no barrier but the
+	// deletion barrier's (hxmc.ir.Lower.gcLow)
+	function storeNull(cls:Int, size:Int, slot:Int, v:Int) {
+		var prev = size == 4 ? decompress(loadM(cls, I32, 4, slot, 0)) : loadM(cls, I64, 8, slot, 0);
+		storeM(cls, size, slot, 0, v);
+		markBarrier(prev);
 	}
 
 	// Fixed arrays often outlive the values written into them. Avoid the

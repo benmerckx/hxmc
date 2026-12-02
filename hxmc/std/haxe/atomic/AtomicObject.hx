@@ -29,13 +29,14 @@ abstract AtomicObject<T:{}>(Dynamic) {
 
 	@:hxmc.unsafe static function put(a:Dynamic, v:Dynamic) {
 		var p = Mem.addr(a);
-		Atomic.store64(p, Mem.addr(v).toI64());
+		hxmc.rt.GcCore.shade(Ptr.ofI64(Atomic.exchange64(p, Mem.addr(v).toI64())));
 		Leaf.rt_barrier_range(a, p, 1);
 	}
 
 	@:hxmc.unsafe static function swap(a:Dynamic, v:Dynamic):Dynamic {
 		var p = Mem.addr(a);
 		var o = Atomic.exchange64(p, Mem.addr(v).toI64());
+		hxmc.rt.GcCore.shade(Ptr.ofI64(o));
 		Leaf.rt_barrier_range(a, p, 1);
 		return Mem.obj(Ptr.ofI64(o));
 	}
@@ -44,7 +45,10 @@ abstract AtomicObject<T:{}>(Dynamic) {
 		var p = Mem.addr(a);
 		var ei = Mem.addr(e).toI64();
 		var o = Atomic.cas64(p, ei, Mem.addr(r).toI64());
-		if (Ptr.ofI64(o) == Ptr.ofI64(ei)) Leaf.rt_barrier_range(a, p, 1);
+		if (Ptr.ofI64(o) == Ptr.ofI64(ei)) {
+			hxmc.rt.GcCore.shade(Ptr.ofI64(o));
+			Leaf.rt_barrier_range(a, p, 1);
+		}
 		return Mem.obj(Ptr.ofI64(o));
 	}
 

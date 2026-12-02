@@ -1,0 +1,4 @@
+exit 0
+cycles started: 5, peers kept: 100 of 100
+a peer: p500, live natively 20
+let go: 20 gone, live natively 0, 100000 arrays

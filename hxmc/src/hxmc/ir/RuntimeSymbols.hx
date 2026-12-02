@@ -69,6 +69,9 @@ class RuntimeSymbols {
 	static function interp():Bool
 		return Lower.interp;
 
+	static function gcLow():Bool
+		return Lower.gcLow;
+
 	// (COM: Windows only, hxmc.rt.ComKind)
 	static function windows():Bool
 		return Lower.targetOs == 2;
@@ -184,6 +187,8 @@ class RuntimeSymbols {
 		{sym: "hxmc_alloc_slow", kind: FUNC, families: LINEAR, by: "MemLower.alloc, DataGen's allocators, x64.Emit, WasmEmitter"},
 		{sym: "hxmc_alloc_slow_raw", kind: FUNC, families: LINEAR, by: "MemLower.allocDyn (Mem.allocRaw, Mem.allocArrayRaw)"},
 		{sym: "hxmc_barrier_slow", kind: FUNC, families: LINEAR, by: "MirBuild: the write barrier"},
+		{sym: "hxmc_mark_slow", kind: FUNC, families: NATIVE, by: "MemLower.markBarrier: the deletion barrier", when: gcLow},
+		{sym: "rt_marking", kind: DATA, families: NATIVE, by: "MemLower.markBarrier: the deletion barrier", when: gcLow},
 		{sym: "rt_icache_miss", kind: FUNC, families: LINEAR, by: "MirBuild: an inline cache's miss"},
 		{sym: "hx_box_int", kind: FUNC, families: LINEAR, by: "MemLower.boxFrom"},
 		{sym: "hx_box_bool", kind: FUNC, families: LINEAR, by: "MemLower.boxFrom"},

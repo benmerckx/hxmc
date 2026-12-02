@@ -134,4 +134,23 @@ extern class GcCore {
 
 	@:hxmc.unsafe(gc) public static inline function setRefAt(p:Ptr, i:Int, c:Bool, v:Ptr)
 		if (c) setC(p, i, v) else Mem.setI64At(p, 0, i, v.toI64());
+
+	// a reference about to be dropped by the runtime's own stores (raw
+	// writes, moves of an array's elements), or read from a weak table:
+	// kept for the major collection's marking while it marks (-D
+	// hxmc.gc=low-latency, natively; the deletion barrier,
+	// MemLower.markBarrier, is generated code's)
+	@:hxmc.unsafe(gc) public static inline function shade(v:Ptr) {
+		#if (hxmc.gc == "low-latency" && hxmc.target != "wasm32-wasi")
+		if (Mem.getI32(Mem.sym("rt_marking"), 0) != 0) Mark.keep(v);
+		#end
+	}
+
+	@:hxmc.unsafe(gc) public static inline function shadeRange(from:Ptr, n:Int) {
+		#if (hxmc.gc == "low-latency" && hxmc.target != "wasm32-wasi")
+		if (Mem.getI32(Mem.sym("rt_marking"), 0) != 0)
+			for (i in 0...n)
+				Mark.keep(Mem.getPtr(from, 8 * i));
+		#end
+	}
 }

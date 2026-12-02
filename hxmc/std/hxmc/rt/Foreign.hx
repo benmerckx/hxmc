@@ -291,6 +291,7 @@ class Foreign {
 		Os.lock(lock);
 		var p = i >= 0 && i < npeers ? Mem.getPtr(peers, PEER_BYTES * i) : Ptr.nil();
 		Os.unlock(lock);
+		GcCore.shade(p);
 		return Mem.obj(p);
 	}
 
@@ -676,7 +677,10 @@ class Foreign {
 		Os.lock(lock);
 		var found = boxFind(k, key, ref);
 		Os.unlock(lock);
-		if (!found.isNull()) return Mem.obj(found);
+		if (!found.isNull()) {
+			GcCore.shade(found);
+			return Mem.obj(found);
+		}
 		var held = Ind.call1(hook(k, K_RETAIN), ref);
 		var maker = me();
 		var o = Gc.nativeNewBox(held, inStop(k) ? hook(k, K_RELEASE) : Ptr.ofI64((k : I64)), maker, boxTag(k));
@@ -821,7 +825,7 @@ class Foreign {
 	// ---- after a collection of the nursery (and of [lo, hi) for a major one)
 
 	@:hxmc.unsafe static inline function collected(o:Ptr, lo:Ptr, hi:Ptr):Bool
-		return Gc.inYoung(o) || (lo.ult(o) && !hi.ult(o)); // (an object's address: in (lo, hi], Gc.inFrom)
+		return Gc.collectedIn(o, lo, hi); // (an object's address: in (lo, hi], Gc.inFrom)
 
 	@:hxmc.unsafe static function sweep(lo:Ptr, hi:Ptr) {
 		if (npeers > 0) sweepPeers(lo, hi);
@@ -864,8 +868,8 @@ class Foreign {
 			var e = peers.add(PEER_BYTES * i);
 			var o = Mem.getPtr(e, 0);
 			if (o.isNull() || !collected(o, lo, hi)) continue;
-			if (isFwd(hdrW0(o))) {
-				Mem.setPtr(e, 0, fwdAddr(o));
+			if (Gc.survived(o)) {
+				Mem.setPtr(e, 0, Gc.survivor(o));
 				if (lo.isNull() && Mem.getPtr(e, 16).isNull()) promoted++;
 				continue;
 			}
@@ -891,13 +895,13 @@ class Foreign {
 			var o = Mem.getPtr(e, 0);
 			var off = Mem.getI64(e, 8);
 			if (collected(o, lo, hi)) {
-				if (!isFwd(hdrW0(o))) {
+				if (!Gc.survived(o)) {
 					var weak = off < 0;
 					var v = Mem.getPtr(o.addL(weak ? -off - 1 : off), 0);
 					if (!v.isNull()) addDead(v, Mem.getI32(e, 16), Mem.getI32(e, 20), weak);
 					continue;
 				}
-				o = fwdAddr(o);
+				o = Gc.survivor(o);
 			}
 			var d = owned.add(OWNED_BYTES * live++);
 			if (d != e) LibC.memcpy(d, e, OWNED_BYTES);
@@ -920,14 +924,14 @@ class Foreign {
 				continue;
 			}
 			if (collected(o, lo, hi)) {
-				if (!isFwd(hdrW0(o))) {
+				if (!Gc.survived(o)) {
 					Mem.setPtr(e, 0, Ptr.nil());
 					continue;
 				}
 				// (promoted by a minor collection: its object kept alive until a
 				// major one, as a peer's: RT_PEER_BUDGET counts both)
 				if (lo.isNull() && Gc.inYoung(o)) promoted++;
-				Mem.setPtr(e, 8, fwdAddr(o));
+				Mem.setPtr(e, 8, Gc.survivor(o));
 			}
 			live++;
 		}

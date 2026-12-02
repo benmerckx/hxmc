@@ -1516,6 +1516,10 @@ class Gc {
 
 	// ---- hxmc.NativeGc
 
+	// (NativeGc.majorSlice: no incremental collector here)
+	public static function majorSlice(budgetUs:Int):Int
+		return 0;
+
 	@:hxmc.collects public static function collect(full:Bool):Void
 		collectFor(full, 0);
 

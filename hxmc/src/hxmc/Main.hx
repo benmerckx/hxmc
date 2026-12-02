@@ -225,6 +225,10 @@ class Main {
 		// out after the lowering, StackTable; -debug writes DWARF lines from
 		// them; they change no code)
 		hxmc.ir.Lower.lines = (opts.debugLines || opts.stacks) && !abi.wasm;
+		var gc = core.Define.rawDefinedValueSafe(com.defines, "hxmc.gc", "");
+		// (wasm32 keeps its own copying collector: docs/hxmc.md, "Low latency")
+		if (gc == "low-latency" && abi.wasm) throw "hxmc: -D hxmc.gc=low-latency: the low-latency collector is native only; " + abi.name + " keeps its copying collector";
+		hxmc.ir.Lower.gcLow = !abi.wasm && gc == "low-latency";
 		hxmc.ir.Reach.stacksAlways = opts.stacksAlways;
 		// the runtime's symbols generated code may call by name, defined by the
 		// modules hxmc.rt.Runtime imports for the target, whatever this program calls

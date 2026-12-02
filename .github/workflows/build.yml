@@ -50,7 +50,9 @@
 #   built by hxmc and run, natively and (unit) as a wasm32-wasi module under
 #   node (with its own tool from the stage0; make upstream-suites).
 # - test: on each target's machine, the release binary's smoke test (with a
-#   TLS handshake and libuv), lix, hxmc's corpus and the port's self-compile;
+#   TLS handshake and libuv), lix, hxmc's corpus (again with RT_VERIFY=1,
+#   and the low-latency collector's stress cases ten times each) and the
+#   port's self-compile;
 #   then on Linux x86-64 the Mir lane (MirCheck, as make mir-check: the
 #   compiler with Mir macros and --run running the corpus in itself, the
 #   macro cases against the reference).
@@ -1018,6 +1020,15 @@ jobs:
         run: |
           export HAXE_STD_PATH="${{ steps.unpack.outputs.std }}"
           RT_VERIFY=1 "${{ steps.unpack.outputs.bin }}" -cp hxmc/test -cp haxe/test --run Check corpus --summary "$GITHUB_STEP_SUMMARY"
+      # -D hxmc.gc=low-latency under stress, as make check's lanes (Tiers):
+      # cycles marked in slices while threads drop references every way, each
+      # checked at its end (RT_VERIFY), in a 4 MB old space for many of them
+      - name: Low-latency collector, x10
+        if: always()
+        run: |
+          export HAXE_STD_PATH="${{ steps.unpack.outputs.std }}" RT_VERIFY=1 RT_OLD_MB=4 RT_OLD_FLOOR_MB=4
+          RT_MINOR_KB=256 "${{ steps.unpack.outputs.bin }}" -cp hxmc/test -cp haxe/test --run Check corpus --only IncrementalGcLow --repeat 10 --summary "$GITHUB_STEP_SUMMARY"
+          RT_MINOR_KB=adaptive "${{ steps.unpack.outputs.bin }}" -cp hxmc/test -cp haxe/test --run Check corpus --only ParGcStressLow --repeat 10 --summary "$GITHUB_STEP_SUMMARY"
       # a debugger on a -debug build (DebugCheck --run: a breakpoint at a Haxe
       # line, the backtrace's Haxe functions and lines): gdb on Linux, lldb on
       # macOS; Windows: the unwind tables through the corpus (UnwindTables)

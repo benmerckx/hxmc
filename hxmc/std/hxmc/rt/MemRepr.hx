@@ -364,6 +364,7 @@ class MemRepr {
 	@:hxmc.unsafe(gc) public static inline function arrRemoveAt(a:Dynamic, i:Int) {
 		var n = arrLen(a), es = elemSize(a);
 		var d = arrData(a);
+		if (arrKind(a) == AK_PTR) GcCore.shadeRange(d.add(8 * i), 1);
 		LibC.memmove(d.add(es * i), d.add(es * (i + 1)), (es * (n - i - 1) : I64));
 		LibC.memset(d.add(es * (n - 1)), 0, es);
 		if (arrKind(a) == AK_PTR && n - i - 1 > 0) barrier(arrStore(a), d.add(8 * i), n - i - 1);
@@ -380,6 +381,7 @@ class MemRepr {
 		arrSetLen(a, n);
 		if (k == AK_PTR) {
 			var v = Mem.getRefAt(d, 0, n);
+			GcCore.shadeRange(d.add(8 * n), 1);
 			Mem.setI64At(d, 0, n, 0);
 			return v;
 		}
@@ -405,6 +407,7 @@ class MemRepr {
 
 	// cut from m elements to n (what is cut cleared)
 	@:hxmc.unsafe(gc) public static inline function arrCut(a:Dynamic, n:Int, m:Int) {
+		if (arrKind(a) == AK_PTR) GcCore.shadeRange(arrData(a).add(8 * n), m - n);
 		LibC.memset(arrData(a).add(elemSize(a) * n), 0, (elemSize(a) * (m - n) : I64));
 		arrSetLen(a, n);
 	}
@@ -455,6 +458,7 @@ class MemRepr {
 	@:hxmc.unsafe(gc) public static inline function arrSplice(a:Dynamic, r:Dynamic, pos:Int, l:Int, n:Int) {
 		var es = elemSize(a);
 		var d = arrData(a);
+		if (arrKind(a) == AK_PTR) GcCore.shadeRange(d.add(8 * pos), l);
 		if (l > 0) LibC.memcpy(arrData(r), d.add(es * pos), (es * l : I64));
 		if (n > 0) {
 			LibC.memmove(d.add(es * pos), d.add(es * (pos + l)), (es * (n - pos - l) : I64));

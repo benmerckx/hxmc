@@ -70,13 +70,15 @@ class Tiers {
 	}
 
 	// (kb 0: the adaptive nursery, RT_MINOR_KB unset; verify: RT_VERIFY=1)
-	static function threads(n:Int, kb:Int, name = "ThreadNatives", verify = false) return () -> {
+	static function threads(n:Int, kb:Int, name = "ThreadNatives", verify = false, ?more:Map<String, String>) return () -> {
 		exec(SCRIPT.concat(["Corpus", name]));
 		var d = 'bin/hxmc-t/$name';
 		var exp = File.getContent('hxmc/test/expected/$name.txt');
 		var bad = 0;
 		for (_ in 0...n) {
-			var r = exec([FileSystem.fullPath(d + "/m")], {cwd: d, env: ["RT_MINOR_KB" => kb == 0 ? null : Std.string(kb), "RT_VERIFY" => verify ? "1" : null], timeout: 60});
+			var env = ["RT_MINOR_KB" => kb == 0 ? null : Std.string(kb), "RT_VERIFY" => verify ? "1" : null];
+			if (more != null) for (k => v in more) env.set(k, v);
+			var r = exec([FileSystem.fullPath(d + "/m")], {cwd: d, env: env, timeout: 60});
 			if (r.timedOut || 'exit ${r.code}\n' + r.out != exp) bad++;
 		}
 		{ok: bad == 0, detail: '${n - bad}/$n runs'};
@@ -139,6 +141,12 @@ class Tiers {
 			lane("CompactParGc x10 adaptive RT_VERIFY", threads(10, 0, "CompactParGc", true));
 			// (copying threads racing for the same objects: shared hubs, wide arrays, majors)
 			lane("ParGcStress x10 adaptive RT_VERIFY", threads(10, 0, "ParGcStress", true));
+			// (-D hxmc.gc=low-latency: major collections marked in slices while the
+			// threads drop references every way, each checked at its end; a small
+			// old space for many of them)
+			var small = ["RT_OLD_MB" => "4", "RT_OLD_FLOOR_MB" => "4"];
+			lane("IncrementalGcLow x10 256K RT_VERIFY", threads(10, 256, "IncrementalGcLow", true, small));
+			lane("ParGcStressLow x10 adaptive RT_VERIFY", threads(10, 0, "ParGcStressLow", true, small));
 			lane("CompactEnums x10 adaptive RT_VERIFY", threads(10, 0, "CompactEnums", true));
 			lane("HeaderEnums x10 adaptive RT_VERIFY", threads(10, 0, "HeaderEnums", true));
 			lane("cross-host", crosshost(["--targets", "linux-x86_64,linux-arm64,wasm32-wasi,linux-x86_64-glibc"].concat(cases.length > 0 ? cases : ["Unsafe", "SwitchIndex", "Regress"])));
