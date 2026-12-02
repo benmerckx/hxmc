@@ -106,9 +106,9 @@ class Os {
 	@:hxmc.kernel public static function yield()
 		if (windows()) K.SwitchToThread() else C.sched_yield();
 
-	// the processors online (Linux; elsewhere 1)
+	// the processors online (Linux and macOS; elsewhere 1)
 	@:hxmc.kernel public static function cpus():Int
-		return Platform.os() == 0 ? C.sysconf(84).toInt() : 1; // _SC_NPROCESSORS_ONLN
+		return Platform.os() == 0 ? C.sysconf(84).toInt() : mac() ? C.sysconf(58).toInt() : 1; // _SC_NPROCESSORS_ONLN
 
 	// the physical memory in bytes, 0 when unknown (Linux but Android: _SC_PHYS_PAGES)
 	@:hxmc.unsafe public static function physicalBytes():I64 {
