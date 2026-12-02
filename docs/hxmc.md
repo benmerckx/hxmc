@@ -469,6 +469,31 @@ unless free memory holds the copy: [WebAssembly](#memory)).
   self-build peaked at its first major collection, 826 MB faulted in for
   348 MB live). The compilers are built with it. `RT_PREFAULT=0` turns it
   off.
+- **Parallel copying** (natively on Linux and macOS, x86-64 and arm64,
+  once a program has started a thread): a minor collection of a nursery
+  that held 1 MB or more, and every major collection, copy with as many
+  threads as there are processors, 8 at most (`RT_GC_THREADS`; 1: serially).
+  Each thread copies into its own 32 KB chunks of the old space; two
+  threads that reach the same object race for it with a compare-and-swap
+  of its header, and the loser waits for the winner's forwarding address
+  (`Gc.hx`, "parallel collections"). On arm64, whose memory model is weak,
+  this is ordered by the runtime's atomics, all sequentially consistent
+  (`ldar`, `stlr`, `ldaxr`/`stlxr`): the forwarding address is published by
+  a release store and read by an acquire load, and work moves between
+  threads under a lock. Not on Windows (no processor count there yet),
+  Android on arm64 or iOS (not run there), nor wasm32 (its own collector).
+  On an M4 Mac (4 performance and 6 efficiency cores, other jobs running):
+  helder's window on the HTML Standard (the perf lane), the longest pause
+  while loading 150 ms to 60-73 ms, its major collections of 200-650 MB
+  live 2-3 times as fast (61, 202, 264, 293 ms to 42, 94, 95, 103 ms); the
+  two after the page is laid out whole (720 MB live) 1.3-2 times (they
+  hold more large objects, each copied by one thread); the hxmc self-build
+  collects in 0.6 s rather than 1.4 s, the same wall time within noise, for
+  2.5 s more CPU time (idle copying threads spin). The corpus' `ParGcStress`
+  (threads sharing hubs every object refers to, arrays wider than a small
+  object, a major collection every few rounds) and `CompactParGc`, with
+  `RT_VERIFY=1`: `make check`'s lanes `ParGcStress x10 adaptive RT_VERIFY`
+  and `CompactParGc x10 adaptive RT_VERIFY`.
 - **Low latency** (`-D hxmc.gc=low-latency`, natively; the plan and
   what is left: [plans/low-latency-gc.md](plans/low-latency-gc.md)): the
   old space's objects never move, and a major collection marks in slices
@@ -547,7 +572,8 @@ unless free memory holds the copy: [WebAssembly](#memory)).
   peers per collection (their toggles), and over the owned fields and boxes
   in the space collected; nothing without them.
 
-`RT_STATS=1` prints resizes and promotions; `RT_VERIFY=1` fills the free
+`RT_STATS=1` prints resizes and promotions, and each major collection's
+copy and what follows it in ms; `RT_VERIFY=1` fills the free
 nursery with a pattern so missed roots show at once, and ends the program
 at an allocation inside a safe region (every allocation takes the slow
 path then, which checks).

@@ -1245,10 +1245,11 @@ class Gc {
 
 	// ---- parallel collections (RT_GC_THREADS: the threads that copy,
 	// the collecting one included; by default as many as the processors, at
-	// most PAR_MAX; 1: none). Linux x86-64, with threads, and a nursery that
-	// held at least PAR_MIN_YOUNG. The collecting thread forwards the roots
-	// alone, without scanning what they reach (copied, they are [scan, oldPtr)
-	// after it); then every copying thread scans, depth-first on its own stack
+	// most PAR_MAX; 1: none). Linux and macOS (parSystem), with threads, and
+	// a nursery that held at least PAR_MIN_YOUNG. The collecting thread
+	// forwards the roots alone, without scanning what they reach (copied,
+	// they are [scan, oldPtr) after it); then every copying thread scans,
+	// depth-first on its own stack
 	// as drainMinor does: the roots' copies, ROOT_BATCH at a time, then what
 	// it copies itself, into its own chunk of the old space (a PLAB of
 	// PLAB_BYTES, taken from its end with an atomic addition; an object of
@@ -1260,6 +1261,18 @@ class Gc {
 	// another one is idle; the copying is over when all of them are idle with
 	// nothing left to take. What a PLAB has left is filled with a raw object
 	// (the old space stays parsable).
+	//
+	// On arm64, whose memory model is weak, the races are ordered by the
+	// atomics alone, all sequentially consistent (Atomic: ldar, stlr,
+	// ldaxr/stlxr): the winner writes the copy and the forwarding address
+	// before its store of T_FWD (a release), and a thread that reads T_FWD (an
+	// acquire) sees them; no thread reads the copy but the one that scans it.
+	// Work moves between threads under parLock (the pool, the roots' copies,
+	// the remembered sets), the helpers' writes reach the collecting thread
+	// through it (parDone), and what the idle threads read without it
+	// (parIdle, parPoolLen, parEnd) is written atomically. A slot is written
+	// by the one thread that scans its object; a remembered slot listed twice
+	// may be forwarded by two, which write the same copy.
 	//
 	// Major collections copy the same way (parMajorCopy, parSlot's maj):
 	// the nursery's and the from-space's objects, into the other region,
@@ -1334,6 +1347,12 @@ class Gc {
 	@:hxmc.threadLocal static var pPlab:Ptr;
 	@:hxmc.threadLocal static var pPlabEnd:Ptr;
 
+	// where the copying may run in parallel: Linux and macOS, x86-64 and
+	// arm64 (not Android on arm64, nor iOS: not run there). Windows has no
+	// processor count (Os.cpus), wasm32 its own collector
+	static inline function parSystem():Bool
+		return Platform.os() == Platform.LINUX && Platform.target() != 10 || Platform.os() == Platform.MACOS && Platform.apple() == 0;
+
 	// whether this minor collection copies in parallel (the helpers started
 	// with the first one that does)
 	@:hxmc.unsafe static function parReady(youngUsed:I64):Bool {
@@ -1346,7 +1365,7 @@ class Gc {
 				n = Os.cpus();
 				if (n > PAR_MAX) n = PAR_MAX;
 			}
-			parThreads = n < 1 || Platform.os() != 0 || Platform.arm() ? 1 : n;
+			parThreads = n < 1 || !parSystem() ? 1 : n;
 		}
 		if (parThreads < 2 || Threads.mt == 0 || gcBfs || youngUsed < (PAR_MIN_YOUNG : I64)) return false;
 		if (parHelpers == 0) {
@@ -1488,7 +1507,7 @@ class Gc {
 				var k = (parPoolLen + 1) >> 1;
 				if (k > 256) k = 256;
 				parReserve(k);
-				parPoolLen -= k;
+				Atomic.store32(Mem.sym("hxmc_par_pool_len"), parPoolLen - k);
 				LibC.memcpy(pStack, parPool.add(parPoolLen << 4), (k : I64) * 16);
 				pTop = k;
 				Os.unlock(parLock);
@@ -1558,7 +1577,7 @@ class Gc {
 				Os.unlock(parLock);
 				return false;
 			}
-			parIdle++;
+			Atomic.store32(Mem.sym("hxmc_par_idle"), parIdle + 1);
 			if (parIdle == parN) {
 				Atomic.store32(Mem.sym("hxmc_par_end"), 1);
 				Os.unlock(parLock);
@@ -1567,7 +1586,7 @@ class Gc {
 			Os.unlock(parLock);
 			while (Atomic.load32(Mem.sym("hxmc_par_pool_len")) == 0 && Atomic.load32(Mem.sym("hxmc_par_end")) == 0) {}
 			Os.lock(parLock);
-			parIdle--;
+			Atomic.store32(Mem.sym("hxmc_par_idle"), parIdle - 1);
 		}
 		return false;
 	}
@@ -1912,6 +1931,7 @@ class Gc {
 		#if hxmc.gc_prefault
 		if (pfState > 0) prefaultCancel();
 		#end
+		var s0 = stats ? Os.now() : 0.0;
 		fromStart = oldStart;
 		fromEnd = oldPtr;
 		// (the to-space is the other region, reserved whole, so the copy
@@ -1967,6 +1987,7 @@ class Gc {
 			clearAllRemembered();
 			if (gcBfs) scanFrom(scan);
 		}
+		var s1 = stats ? Os.now() : 0.0;
 		if (nfinals > 0) {
 			// values not copied yet are unreachable: queue their calls (newest
 			// first), then copy them and what they reach
@@ -2004,6 +2025,7 @@ class Gc {
 		var relEnd = fromEnd;
 		if (!fromPop.ult(fromStart) && fromPop.ult(fromStart.addL(regionBytes)) && relEnd.ult(fromPop)) relEnd = fromPop;
 		if (releasePages) Os.decommit(fromStart, relEnd.diff(fromStart));
+		var s2 = stats ? Os.now() : 0.0;
 		var from = region(curRegion ^ 1);
 		Os.coreDump(from, (curRegion == 0 ? dumpTop1 : dumpTop0).diff(from), false);
 		if (curRegion == 0) dumpTop1 = from else dumpTop0 = from;
@@ -2030,6 +2052,11 @@ class Gc {
 			r.str(" MB (growth x");
 			r.int(growthMult, 0);
 			r.str(")");
+			if (par) r.str("; copied in parallel in ") else r.str("; copied in ");
+			r.fixed((s1 - s0) * 1000, 1, 0);
+			r.str(" ms, then ");
+			r.fixed((s2 - s1) * 1000, 1, 0);
+			r.str(" ms");
 			if (Foreign.npeers > 0) {
 				r.str("; pairs gone old since the previous ");
 				r.int(Foreign.atMajor, 0);
