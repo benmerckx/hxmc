@@ -149,6 +149,7 @@ class Crosshost {
 		var args = name == "TOOL" ? TOOL_ARGS : ["-cp", "hxmc/test/cases", "-main", name];
 		if (name != "TOOL") {
 			args = args.concat(Corpus.caseDefines("hxmc/test/cases/" + name + ".hx")).concat(Corpus.caseResources("hxmc/test/cases/" + name + ".hx"));
+			if (target == "wasm32-wasi" && Corpus.wasmRejected(name) != null) return {ok: true, detail: "skipped: " + Corpus.wasmRejected(name)};
 			// a case's C companions (Corpus.nativeInputs: built with zig, or skipped)
 			var glibc = target.endsWith("-glibc");
 			if (!glibc && Corpus.GLIBC_ONLY.exists(name)) return {ok: true, detail: "skipped: " + Corpus.GLIBC_ONLY[name]};
