@@ -493,7 +493,8 @@ An abstract's implementation is an object of its functions, not a class
 constants assigned after it, in order, as a class's static initializers run;
 TypeScript's output has the abstract as a type of the same name beside it
 ([TypeScript](#typescript)). One an object cannot hold (#private storage, lazy
-statics, a static block) stays a class, its type `A.Self`.
+statics, a static block) stays a class, its type `A.Self`. The bundle has
+them so too (`const A = { ... }`), its constructor `A.new(...)` as well.
 
 So statics run as their modules load, in the order of the modules, rather than
 all of them after all `__init__`s as in a single file; where Haxe's order puts
@@ -574,7 +575,7 @@ runs as it is (type stripping) and which `tsc` checks with `strict` but
   (`export const Level = { ... }`, in JavaScript too). A `switch` on another
   branded value is on it as `any`, which its cases (literals) compare with. Not the std's core types, a
   multi-type's (`Map`), an extern's, one over `Dynamic`, `haxe.Rest`. Its
-  constructor is `A.new(...)` (es-modules; the typer's `_hx_new` in the bundle), a
+  constructor is `A.new(...)` (the typer's `_hx_new`), a
   generic abstract's functions of its type parameters (`first<T>(this1$: Pair<T>):
   T`), which calls pass as Haxe has them. Its
   methods take their `this` as the abstract (`next(this1$: Id)`), their code

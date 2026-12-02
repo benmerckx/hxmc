@@ -238,6 +238,7 @@ abstract class Generator {
 		phase("collect", () -> {
 			c.collect();
 			c.collected();
+			c.collectAbstracts();
 		});
 		phase("lower", () -> c.lowerAll());
 		phase("place", () -> {
@@ -895,7 +896,7 @@ abstract class Generator {
 				lower.prepare(e);
 				var l = methodFn(lower, f, fn, e);
 				staticMethod(c, f, l);
-				member(prot(f, MMethod(fieldKey(Lower.staticName(modular, c, f), sns(c)), l, true, MkMethod)), f);
+				member(prot(f, MMethod(fieldKey(Lower.staticName(c, f), sns(c)), l, true, MkMethod)), f);
 			// (Type.getClassFields: a variable without a value is a field too)
 			case [Var(_), null] if (u.feature("Type.getClassFields") && isPhysicalField(f)):
 				item.statics.push(f);
@@ -984,7 +985,24 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ abstracts
 	//
-	// (modules: their implementations as objects, their types; ModuleWriter.collectAbstracts)
+	// An abstract's implementation is an object of its functions (`const A = { f(this1, ...) {...}, ... }`), not a
+	// class: beside it (modules: in its module), the abstract as a type of its own of the same name (TypeScript: `export type A`,
+	// abstractTypesOf), one import bringing both. A type of no implementation (its functions inline) is its module's still.
+	// An implementation an object cannot have (#private statics, a static block: lazy statics, @:isVar's) stays a class,
+	// its type `A.Self` (a namespace TypeScript merges with the class).
+
+	function collectAbstracts() {
+		for (t in com.types) switch t {
+			case TAbstractDecl(a) if (Casts.branded(a)):
+				var item = a.aImpl == null ? null : byPath.get(dot(a.aImpl.clPath));
+				if (item != null) abstractTypes.set(a, {sym: item.sym, file: item.file}) else noImpl(t, a);
+			case _:
+		}
+	}
+
+	// (an abstract of no implementation, its functions inline)
+	function noImpl(t:ModuleType, a:TAbstract) {}
+
 	// the branded abstracts' types: their names' bindings, their files
 	final abstractTypes = new haxe.ds.ObjectMap<TAbstract, {sym:Sym, file:Int}>();
 	final typeOnly:Array<Sym> = [];
@@ -1238,12 +1256,12 @@ abstract class Generator {
 		return head.concat(later).concat(accessors.accessorMembers(item, c, item.decl.members));
 	}
 
-	// (modules) an abstract's implementation as an object of its functions, where it can be one (null: a class, abstractClasses);
+	// an abstract's implementation as an object of its functions, where it can be one (null: a class, abstractClasses);
 	// `assigned`: its statics assigned after it; `asConst`: TypeScript's `as const`, an enum abstract's values as their own types
 	function implObject(c:TClass, d:ClassDecl, members:Array<Member>, assigned:Array<Prop>):{object:Null<Array<Prop>>, asConst:Bool} {
 		var asConst = false;
 		var object = switch c.clKind {
-			case KAbstractImpl(a) if (modular && abstractTypes.exists(a)):
+			case KAbstractImpl(a) if (abstractTypes.exists(a)):
 				// (TypeScript: an enum abstract's values, constants of their own types)
 				var consts = enumConsts(a, c, d.name.name);
 				var o = objectOf(members, assigned, consts);

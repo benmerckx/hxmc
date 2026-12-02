@@ -51,8 +51,6 @@ interface Resolve {
 	function declare(s:Sym):Void;
 	// whether the output is TypeScript (casts where Haxe accepted what TypeScript would not)
 	function ts():Bool;
-	// es-modules
-	function modules():Bool;
 	// (TypeScript) an abstract's object of its implementation, as a value (an enum abstract's values: `A.X`)
 	function abstractValue(a:TAbstract, p:Pos):Ex;
 	// (Properties) a call of a method of an accessor's name (args: its arguments; discarded: its value used for nothing), one
@@ -85,8 +83,6 @@ class Lower {
 	// (TypeScript) whether to cast, the class whose code it is (what it may read of others' protected fields), the
 	// return type of the function lowered
 	final ts:Bool;
-	// (es-modules: an abstract's constructor `A.new`, its implementation the abstract's object: staticName)
-	final modules:Bool;
 	public var cls:Null<TClass> = null;
 	// (TypeScript) the class whose constructor is lowered (`readonly` fields written there as they are), the functions' depth
 	public var ctorOf:Null<TClass> = null;
@@ -97,13 +93,12 @@ class Lower {
 		this.com = com;
 		this.r = r;
 		this.ts = r.ts();
-		this.modules = r.modules();
 	}
 
-	// a static's name in the output: an abstract's constructor's `new` (es-modules: `A.new(...)`, as Haxe writes `new A(...)`;
-	// the typer's `_hx_new` elsewhere)
-	public static function staticName(modules:Bool, c:TClass, f:TClassField):String
-		return modules && c.clKind.match(KAbstractImpl(_)) && hasClassFieldFlag(f, CfAbstractConstructor) ? "new" : f.cfName;
+	// a static's name in the output: an abstract's constructor's `new` (`A.new(...)`, as Haxe writes `new A(...)`; the
+	// typer's `_hx_new`)
+	public static function staticName(c:TClass, f:TClassField):String
+		return c.clKind.match(KAbstractImpl(_)) && hasClassFieldFlag(f, CfAbstractConstructor) ? "new" : f.cfName;
 
 	// ------------------------------------------------------------------ entry points
 
@@ -881,7 +876,7 @@ class Lower {
 				var o = r.type(TClassDecl(c), p);
 				// (TypeScript: std's extern of a global by another name (`@:native("Error") V8Error`) has what its type does not)
 				if (ts && r.stdExtern(c) && renamed(c)) o = any(o);
-				var n = staticName(modules, c, f);
+				var n = staticName(c, f);
 				stored(f, ts && !hasClassFieldFlag(f, CfPublic) && !visible(c, f, null) && !o.def.match(EAs(_)) ? ex(EFriend(o, n), p) : field(o, n, NStatic(c), p));
 			case TField(_, FEnum(en, ef)) if (ts && gadtCtor(en, ef) && !follow(ef.efType).match(TFun(_))):
 				any(enumValue(en, ef, e.etype, p));

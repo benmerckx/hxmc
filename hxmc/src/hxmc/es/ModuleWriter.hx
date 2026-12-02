@@ -63,7 +63,6 @@ class ModuleWriter extends Generator {
 	override function collected() {
 		order.entryClash();
 		order.breakCycles();
-		collectAbstracts();
 	}
 
 	// the file of a Haxe module
@@ -290,26 +289,16 @@ class ModuleWriter extends Generator {
 	}
 
 	// ------------------------------------------------------------------ abstracts
-	//
-	// An abstract's implementation is an object of its functions (`export const A = { f(this1, ...) {...}, ... }`), not a
-	// class: its module has, beside it, the abstract as a type of its own of the same name (TypeScript: `export type A`,
-	// abstractTypesOf), one import bringing both. A type of no implementation (its functions inline) is its module's still.
-	// An implementation an object cannot have (#private statics, a static block: lazy statics, @:isVar's) stays a class,
-	// its type `A.Self` (a namespace TypeScript merges with the class).
 
-	function collectAbstracts() {
-		for (t in this.com.types) switch t {
-			case TAbstractDecl(a) if (Casts.branded(a)):
-				var item = a.aImpl == null ? null : byPath.get(dot(a.aImpl.clPath));
-				// (an enum abstract of no implementation, its functions inline: its values' object, of its type's name)
-				var values = Casts.enumValues(a) != null;
-				if (item != null) abstractTypes.set(a, {sym: item.sym, file: item.file}) else if (typed || values) {
-					var s = new Sym(SType(t), a.aPath.name);
-					typeOnly.push(s);
-					abstractTypes.set(a, {sym: s, file: moduleFile(a.aModule.mPath)});
-					if (values) enumObjects.push(a);
-				}
-			case _:
+	// (an abstract of no implementation, its functions inline: its module's type still, TypeScript's; an enum abstract's
+	// values' object, of its type's name)
+	override function noImpl(t:ModuleType, a:TAbstract) {
+		var values = Casts.enumValues(a) != null;
+		if (typed || values) {
+			var s = new Sym(SType(t), a.aPath.name);
+			typeOnly.push(s);
+			abstractTypes.set(a, {sym: s, file: moduleFile(a.aModule.mPath)});
+			if (values) enumObjects.push(a);
 		}
 	}
 
