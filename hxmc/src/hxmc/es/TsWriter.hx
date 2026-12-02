@@ -1,5 +1,6 @@
 package hxmc.es;
 
+import generators.Gctx;
 import core.TType;
 import core.TFunctions.*;
 import core.Meta;
@@ -15,7 +16,6 @@ using StringTools;
 // files' types as the printer asks for them (Ts), what Haxe's code declares implicitly (its classes' variables, abstract
 // methods), the casts past what TypeScript checks and Haxe does not, the declarations beside the files (the externs', the
 // abstracts' types). Its files are ModuleWriter's.
-@:access(hxmc.es.Generator)
 class TsWriter extends ModuleWriter {
 	// a binding of its own, which TypeScript narrows `x[index]` by, imported from the runtime; the files that use it
 	final indexSym = new Sym(SLocal, "index");
@@ -25,18 +25,18 @@ class TsWriter extends ModuleWriter {
 
 	// an enum value's index's key, in the file being lowered (Generator.current)
 	override public function index():Ex {
-		gen.rtUsed.set("index", true);
-		gen.rtFiles.set(gen.current, true);
-		indexFiles.set(gen.current, true);
+		rtUsed.set("index", true);
+		rtFiles.set(current, true);
+		indexFiles.set(current, true);
 		return ex(EId(indexSym));
 	}
 
 	override public function enumIndex():Null<Sym> return indexSym;
 
 	// a printer's types, as file f names them (`names`: what it names, which the file then imports)
-	override public function printer(p:Printer, f:OutFile, names:TypeNames) {
-		p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), gen.props);
-		super.printer(p, f, names);
+	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
+		p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
+		super.preparePrinter(p, f, names);
 	}
 
 	// (code names it: TypeNames.enumValue, which its file's imports take)
@@ -55,7 +55,7 @@ class TsWriter extends ModuleWriter {
 		switch t {
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				// (an extern of a class the program has, by its @:native path: that class)
-				var item = gen.byPath.get(dot(c.clPath));
+				var item = byPath.get(dot(c.clPath));
 				if (item != null) return typeName(f, names, item.sym, item.file);
 				// (std's extern of a class TypeScript's lib declares: that one)
 				var p = Genjs.getGeneratedClassPath(c);
@@ -65,14 +65,14 @@ class TsWriter extends ModuleWriter {
 				return enumValueRef(names);
 			// (an abstract: its type, its module's, imported as a type where it is another's)
 			case TAbstractDecl(a) if (Casts.branded(a)):
-				var x = gen.abstractTypes.get(a);
+				var x = abstractTypes.get(a);
 				if (x == null) return null;
-				return typeName(f, names, x.sym, x.file) + (gen.abstractClasses.exists(a) ? ".Self" : "");
+				return typeName(f, names, x.sym, x.file) + (abstractClasses.exists(a) ? ".Self" : "");
 			case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_):
 				return null;
 			case _:
 		}
-		var item = gen.byPath.get(dot(tPath(t)));
+		var item = byPath.get(dot(tPath(t)));
 		return item == null ? null : typeName(f, names, item.sym, item.file);
 	}
 
@@ -82,10 +82,10 @@ class TsWriter extends ModuleWriter {
 		if (file == f.id) return s.name;
 		var a = f.alias.get(s);
 		if (a != null) return a;
-		var exportCount = gen.modules.exportCount;
-		if (!f.needs.exists(s) && f.taken != null && gen.files[file].path != null
+		var exportCount = this.exportCount;
+		if (!f.needs.exists(s) && f.taken != null && files[file].path != null
 			&& (f.taken.exists(s.name) || (exportCount != null && exportCount.exists(s.name) && exportCount.get(s.name) > 1)))
-			return "import(" + Printer.quote(ModuleWriter.rel(f.path, gen.files[file].path)) + ")." + s.name;
+			return "import(" + Printer.quote(ModuleWriter.rel(f.path, files[file].path)) + ")." + s.name;
 		names.needs.set(s, file);
 		return s.name;
 	}
@@ -159,7 +159,7 @@ class TsWriter extends ModuleWriter {
 			target: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
 				: !hasClassFieldFlag(f, CfPublic) ? ex(EFriend(self, f.cfName))
 				: Lower.field(self, f.cfName, sns(c)),
-			value: gen.lowerNow(l -> {
+			value: lowerNow(l -> {
 				l.cls = null;
 				l.prepare(f.cfExpr);
 				l.expr(f.cfExpr);
@@ -198,9 +198,9 @@ class TsWriter extends ModuleWriter {
 	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
 	function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = new Ts(t -> typeRef(file, file.names, t), () -> enumValueRef(file.names), gen.props);
+		var ts = new Ts(t -> typeRef(file, file.names, t), () -> enumValueRef(file.names), this.props);
 		var branded = false;
-		for (a => x in gen.abstractTypes) if (x.file == file.id) {
+		for (a => x in abstractTypes) if (x.file == file.id) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
 				ts.scope = scope;
 				ts.type(t);
@@ -208,7 +208,7 @@ class TsWriter extends ModuleWriter {
 			if (d.branded) branded = true;
 			if (d.values != null) out.push(st(SRaw("declare " + d.values)));
 			// (an implementation that stays a class: of its namespace, `A.Self`, which TypeScript merges with it)
-			out.push(st(SRaw(gen.abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
+			out.push(st(SRaw(abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
 		}
 		if (branded) out.unshift(st(SRaw("declare const $brand: unique symbol;")));
 		return out;
@@ -235,7 +235,7 @@ export type EnumValue = Hx.EnumValue;
 	// the runtime's module: unchecked, its type declared, a split's file by its name and the runtime's own extension (`.ts`
 	// as it is, `.js` compiled), the index's key as TypeScript narrows by it
 	override function runtimeModule(source:String):String {
-		var index = gen.rtUsed.exists("index");
+		var index = rtUsed.exists("index");
 		if (source == "") source = "const $hx = {};\n";
 		source = source.replace("new URL($hx.files[name] + \".js\", ", "new URL($hx.files[name] + import.meta.url.slice(import.meta.url.lastIndexOf(\".\")), ");
 		return "// @ts-nocheck\n" + RUNTIME_TYPES + "export " + source.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {")
@@ -248,9 +248,9 @@ export type EnumValue = Hx.EnumValue;
 	// the program's types they name by their modules (`import("./pack/A.ts").A`)
 	override function writeExterns(dir:String) {
 		var globals = new Map<TClass, String>();
-		for (t in gen.com.types) switch t {
-			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(dot(c.clPath))):
-				if (gen.stdExtern(c)) continue;
+		for (t in com.types) switch t {
+			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !isRequire(c) && !byPath.exists(dot(c.clPath))):
+				if (stdExtern(c)) continue;
 				var p = Genjs.getGeneratedClassPath(c);
 				var parts = p.pack.concat([p.name]);
 				if (parts.length > 0 && !["window", "globalThis", "self", "global"].contains(parts[0])
@@ -270,9 +270,9 @@ export type EnumValue = Hx.EnumValue;
 				case TClassDecl({clKind: KAbstractImpl(_) | KModuleFields(_)}) | TAbstractDecl(_) | TTypeDecl(_): return null;
 				case _:
 			}
-			var item = gen.byPath.get(dot(tPath(t)));
-			if (item == null || gen.files[item.file].path == null) return null;
-			return "import(" + Printer.quote("./" + gen.files[item.file].path) + ")." + item.sym.name;
+			var item = byPath.get(dot(tPath(t)));
+			if (item == null || files[item.file].path == null) return null;
+			return "import(" + Printer.quote("./" + files[item.file].path) + ")." + item.sym.name;
 		}
 		var dts = new Dts(ref);
 		var b = new StringBuf();
@@ -300,7 +300,7 @@ export type EnumValue = Hx.EnumValue;
 			b.add(parts.length == 0 ? "declare var " + n + ": any;\n" : "declare namespace " + parts.join(".") + " {\n\tvar " + n + ": any;\n}\n");
 		}
 		var props = new Map<String, Bool>();
-		for (t in gen.com.types) switch t {
+		for (t in com.types) switch t {
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				var p = Genjs.getGeneratedClassPath(c);
 				var bracket = ~/^window\[["']([A-Za-z_$][A-Za-z0-9_$]*)["']\]/;
@@ -313,8 +313,8 @@ export type EnumValue = Hx.EnumValue;
 		names.sort(Reflect.compare);
 		if (names.length > 0) b.add("interface Window {\n" + [for (n in names) "\t" + n + ": any;\n"].join("") + "}\n");
 		// (what the included files and externs' `__init__`s declare at their top level: made global)
-		var raw = gen.modules.includeGlobals();
-		for (c in gen.externInits) for (n in gen.modules.rawGlobals(gen.externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
+		var raw = includeGlobals();
+		for (c in externInits) for (n in rawGlobals(externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
 		raw.sort(Reflect.compare);
 		for (n in raw) b.add("declare var " + n + ": any;\n");
 		sys.io.File.saveContent(Path.join([dir, "_externs.d.ts"]), b.toString());

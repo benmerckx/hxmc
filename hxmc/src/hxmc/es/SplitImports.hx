@@ -55,7 +55,7 @@ class SplitImports {
 		for (k in reach(list).keys()) loaded.set(k, true);
 		for (t in f.chunk.types) {
 			var item = gen.byPath.get(dot(tPath(t.t)));
-			if (item != null && item.file > 0 && !loaded.exists(item.file) && gen.modules.hasValue(gen.files[item.file])) {
+			if (item != null && item.file > 0 && !loaded.exists(item.file) && gen.hasValue(gen.files[item.file])) {
 				list.push(item.file);
 				for (k in reach([item.file]).keys()) loaded.set(k, true);
 			}

@@ -17,11 +17,11 @@ using StringTools;
 // cycle's file), the order the files run in, and the files whose statics or classes would run before what they need
 @:access(hxmc.es.Generator)
 class ModuleOrder {
-	final gen:Generator;
+	final gen:ModuleWriter;
 	// (a file) 1 + the highest rank of the files of its classes' super classes
 	final rank = new Map<Int, Int>();
 
-	public function new(gen:Generator) {
+	public function new(gen:ModuleWriter) {
 		this.gen = gen;
 	}
 
@@ -185,15 +185,15 @@ class ModuleOrder {
 			if (!Lambda.exists(c, i -> late.contains(i)) || !Lambda.exists(c, i -> depthOf(i) > 0)) continue;
 			c.sort((a, b) -> depthOf(a) != depthOf(b) ? depthOf(a) - depthOf(b) : Reflect.compare(gen.files[a].path, gen.files[b].path));
 			var b = new OutFile(gen.files.length, null);
-			b.path = "_cycle" + Lambda.count(gen.modules.barrelMembers) + gen.ext;
+			b.path = "_cycle" + Lambda.count(gen.barrelMembers) + gen.ext;
 			gen.files.push(b);
-			gen.modules.barrelMembers.set(b.id, c);
-			for (i in c) gen.modules.barrelOf.set(i, b.id);
+			gen.barrelMembers.set(b.id, c);
+			for (i in c) gen.barrelOf.set(i, b.id);
 			b.deps = c.copy();
 			if (gen.options.orderReport)
 				Sys.println("es-modules: " + b.path + " orders a cycle of " + c.length + " files whose classes extend each other's (" + [for (i in c) gen.files[i].path].join(", ") + ")");
 		}
-		for (f in gen.files) if (!gen.modules.barrelMembers.exists(f.id)) f.deps = gen.modules.barrelDeps(f, f.deps);
+		for (f in gen.files) if (!gen.barrelMembers.exists(f.id)) f.deps = gen.barrelDeps(f, f.deps);
 	}
 
 	// The order the files run in: each after what it imports, in the order of its imports, a split's once its
@@ -204,7 +204,7 @@ class ModuleOrder {
 		gen.flags();
 		for (f in gen.files) {
 			var l = [];
-			for (s => from in f.needs) if (from >= 0 && from != f.id && !l.contains(from) && gen.modules.hasValue(gen.files[from])) l.push(from);
+			for (s => from in f.needs) if (from >= 0 && from != f.id && !l.contains(from) && gen.hasValue(gen.files[from])) l.push(from);
 			f.deps = sortDeps(l);
 		}
 		function closure(roots:Array<Int>, seen:Map<Int, Bool>) {
@@ -219,12 +219,12 @@ class ModuleOrder {
 		var always = [];
 		for (k in @:privateAccess Splits.ALWAYS_MAIN) {
 			var item = gen.byPath.get(k);
-			if (item != null && gen.modules.hasValue(gen.files[item.file]) && !always.contains(item.file)) always.push(item.file);
+			if (item != null && gen.hasValue(gen.files[item.file]) && !always.contains(item.file)) always.push(item.file);
 		}
 		var reached = new Map<Int, Bool>();
 		closure([0].concat(always), reached);
 		var unreached = [];
-		for (f in gen.files) if (f.path != null && !reached.exists(f.id) && gen.modules.hasValue(f)) {
+		for (f in gen.files) if (f.path != null && !reached.exists(f.id) && gen.hasValue(f)) {
 			var inMain = Lambda.exists(f.items, item -> !gen.splits.hasSplits() || gen.splits.info(item.t) == null || gen.splits.info(item.t).chunk == gen.splits.main);
 			if (inMain) {
 				unreached.push(f.id);
@@ -237,7 +237,7 @@ class ModuleOrder {
 			closure([f.id], seen);
 			for (t in f.chunk.types) {
 				var item = gen.byPath.get(dot(tPath(t.t)));
-				if (item != null && !seen.exists(item.file) && gen.modules.hasValue(gen.files[item.file]) && !f.deps.contains(item.file)) f.deps.push(item.file);
+				if (item != null && !seen.exists(item.file) && gen.hasValue(gen.files[item.file]) && !f.deps.contains(item.file)) f.deps.push(item.file);
 			}
 		}
 		var own = gen.files[0].deps;
@@ -247,7 +247,7 @@ class ModuleOrder {
 			for (round in 0...20) {
 				var l = [];
 				for (i in fixes.concat(always).concat(unreached).concat(own)) if (!l.contains(i) && i != 0) l.push(i);
-				gen.files[0].deps = gen.modules.barrelDeps(gen.files[0], l);
+				gen.files[0].deps = gen.barrelDeps(gen.files[0], l);
 				simulate();
 				var late = lateFiles();
 				for (i in lateStatics()) if (!late.contains(i)) late.push(i);
@@ -273,7 +273,7 @@ class ModuleOrder {
 
 	// ES modules: a file runs after the files it imports, in their order (but for those already running)
 	function simulate() {
-		gen.modules.finished.clear();
+		gen.finished.clear();
 		var n = 0;
 		function run(root:Int, done:Map<Int, Bool>) {
 			var started = new Map<Int, Bool>();
@@ -282,7 +282,7 @@ class ModuleOrder {
 				started.set(i, true);
 				for (d in gen.files[i].deps) visit(d);
 				done.set(i, true);
-				gen.modules.finished.set(i, n++);
+				gen.finished.set(i, n++);
 			}
 			visit(root);
 		}
@@ -308,7 +308,7 @@ class ModuleOrder {
 			case TClassDecl(c = {clSuper: {cls: s}}) if (!hasClassFlag(c, CInterface)):
 				var other = gen.byPath.get(dot(s.clPath));
 				if (other == null || other.file == item.file) continue;
-				var a = gen.modules.finished.get(other.file), b = gen.modules.finished.get(item.file);
+				var a = gen.finished.get(other.file), b = gen.finished.get(item.file);
 				if (b != null && (a == null || a > b) && !out.contains(item.file)) out.push(item.file);
 			case _:
 		}
@@ -320,14 +320,14 @@ class ModuleOrder {
 	function lateStatics():Array<Int> {
 		var out = [];
 		for (item in gen.items) {
-			var b = gen.modules.finished.get(item.file);
+			var b = gen.finished.get(item.file);
 			if (b == null || out.contains(item.file)) continue;
 			var c = item.cls;
 			var l = [for (f in item.statics) if (f.cfExpr != null && !f.cfExpr.eexpr.match(TFunction(_))) f.cfExpr];
 			if (c != null && c.clInit != null && c.clInit.cfExpr != null) l.push(c.clInit.cfExpr);
 			var late = false;
 			for (e in l) if (!late) for (i in gen.placement.reached.get(e).keys()) {
-				var a = gen.modules.finished.get(gen.items[i].file);
+				var a = gen.finished.get(gen.items[i].file);
 				if (gen.items[i].file != item.file && a != null && a > b) {
 					late = true;
 					break;

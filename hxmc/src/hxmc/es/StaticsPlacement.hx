@@ -252,8 +252,15 @@ class BundledPlacement extends StaticsPlacement {
 // that cannot run as its module does runs in the entry, before the main code (ModuleWriter.lowerLateInits)
 @:access(hxmc.es.Generator)
 class ModulePlacement extends StaticsPlacement {
+	final modules:ModuleWriter;
+
+	public function new(modules:ModuleWriter) {
+		super(modules);
+		this.modules = modules;
+	}
+
 	function runsBefore(other:Int, item:Int):Bool
-		return gen.modules.runsBefore(other, item);
+		return modules.runsBefore(other, item);
 
 	function decide() {
 		for (item in gen.items) {
@@ -294,7 +301,7 @@ class ModulePlacement extends StaticsPlacement {
 			var other = gen.items[i];
 			if (other.file != item.file) {
 				if (!runsBefore(other.file, item.file))
-					out.push(other.path + (gen.modules.finished.exists(other.file) ? " (runs after)" : " (not run)"));
+					out.push(other.path + (modules.finished.exists(other.file) ? " (runs after)" : " (not run)"));
 			} else if (i > item.index) out.push(other.path + " (declared after)");
 			else if (!other.initInBody || Lambda.exists(other.statics, f -> !other.inBody.get(f))) out.push(other.path + " (not ready)");
 		}

@@ -131,7 +131,7 @@ class Lowering implements Lower.Resolve {
 		return r;
 	}
 
-	public function splitsInline():Bool return gen.modules != null;
+	public function splitsInline():Bool return gen.modular;
 
 	// (FieldNames.isDyn's memo, the lowering's own)
 	final dyn = new Map<TAbstract, Int>();
@@ -142,7 +142,7 @@ class Lowering implements Lower.Resolve {
 
 	public function ts():Bool return gen.typed;
 
-	public function modules():Bool return gen.modules != null;
+	public function modules():Bool return gen.modular;
 
 	public function accessorCall(a:TClassField, args:Int, discarded:Bool) if (gen.propsOn) uses.push(UAccessorCall(a, args, discarded));
 
