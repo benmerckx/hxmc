@@ -65,8 +65,8 @@ class HotWriter extends ModuleWriter {
 		hot.save(patch);
 	}
 
-	override function printer(p:Printer, f:OutFile) {
-		super.printer(p, f);
+	override function printer(p:Printer, f:OutFile, names:TypeNames) {
+		super.printer(p, f, names);
 		p.hot = true;
 	}
 

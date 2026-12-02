@@ -90,7 +90,7 @@ class Lowering implements Lower.Resolve {
 	}
 
 	public function index():Ex {
-		if (gen.ts == null) return rt("index");
+		if (!gen.typed) return rt("index");
 		uses.push(UIndex(file));
 		return ex(ERef(RIndex));
 	}
@@ -140,7 +140,7 @@ class Lowering implements Lower.Resolve {
 
 	public function declare(s:Sym):Void uses.push(UDeclare(s));
 
-	public function ts():Bool return gen.ts != null;
+	public function ts():Bool return gen.typed;
 
 	public function modules():Bool return gen.modules != null;
 

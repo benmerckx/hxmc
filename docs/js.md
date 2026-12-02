@@ -526,7 +526,7 @@ module's variable assigned from another module fails: an import is read-only.
 ### TypeScript
 
 An output named `.ts` (`--js out/main.ts`, `es-modules`) makes the modules
-TypeScript (`hxmc/src/hxmc/es/TypeScript.hx`, its types `Ts.hx`), which node
+TypeScript (`hxmc/src/hxmc/es/TsWriter.hx`, its types `Ts.hx`), which node
 runs as it is (type stripping) and which `tsc` checks with `strict` but
 `strictNullChecks` (Haxe lets a `Null<T>` be a `T` without a check):
 

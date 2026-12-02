@@ -103,7 +103,7 @@ class OutFile {
 //   es          a main file, and a file per split point (js.Bundle.split, hxmc/portable/js/Bundle.hx), loaded when the
 //               split is called (Bundler)
 //   es-modules  an ES module per Haxe module (ModuleWriter; -D hxmc.js.hot: HotWriter)
-// in JavaScript, or TypeScript with an output named `.ts` (TypeScript). A generator a macro sets
+// in JavaScript, or TypeScript with an output named `.ts` (TsWriter). A generator a macro sets
 // (haxe.macro.Compiler.setCustomJSGenerator) comes after, and replaces it.
 //
 // What every output has is here: the types collected, their code lowered (Lower, in parallel), what it uses replayed,
@@ -147,8 +147,8 @@ class Generator {
 	// the layout: bundled (-D hxmc.js=es), or modules (-D hxmc.js=es-modules); one of them
 	final bundler:Null<Bundler>;
 	final modules:Null<ModuleWriter>;
-	// (TypeScript: an output named `.ts`, es-modules)
-	final ts:Null<TypeScript>;
+	// TypeScript's output (an output named `.ts`, es-modules: TsWriter)
+	final typed:Bool;
 	final ext:String;
 	// where the statics go (StaticsPlacement)
 	final placement:StaticsPlacement;
@@ -166,15 +166,19 @@ class Generator {
 			case Bundled(b):
 				bundler = new Bundler(this, b);
 				modules = null;
-				ts = null;
+				typed = false;
 				placement = new BundledPlacement(this);
 			case Modules(kind):
 				bundler = null;
-				modules = kind == Hot ? new HotWriter(this) : new ModuleWriter(this);
-				ts = kind == Ts ? new TypeScript(this) : null;
+				modules = switch kind {
+					case Hot: new HotWriter(this);
+					case Ts: new TsWriter(this);
+					case Esm: new ModuleWriter(this);
+				}
+				typed = kind == Ts;
 				placement = new ModulePlacement(this);
 		}
-		ext = ts != null ? ".ts" : ".js";
+		ext = typed ? ".ts" : ".js";
 		accessors = new Accessors(this);
 		splitImports = new SplitImports(this);
 		for (s in splits.splits) {
@@ -413,7 +417,7 @@ class Generator {
 	}
 
 	// an enum value's index's key (TypeScript: a binding of its own)
-	public function index():Ex return ts != null ? ts.index() : rt("index");
+	public function index():Ex return modules != null ? modules.index() : rt("index");
 
 	function global(name:String):Sym {
 		var s = globals.get(name);
@@ -493,7 +497,7 @@ class Generator {
 			item != null ? ex(EId(item.sym)) : pathEx(name, null);
 		case RModuleField(m, f): ex(EId(moduleFields.get(moduleFieldKey(m, f))), p);
 		case RSplitKey(name): ex(EId(splitKeys.get(name)));
-		case RIndex: ex(EId(ts.enumIndex));
+		case RIndex: ex(EId(modules.enumIndex()));
 		case RAbstract(a): ex(EId(abstractTypes.get(a).sym), p);
 	}
 
@@ -553,7 +557,7 @@ class Generator {
 			case USplitDone(split, caller):
 				// (what the split's code uses of the runtime, of npm modules (@:jsRequire): imported by the caller too)
 				if (rtFiles.exists(split)) rtFiles.set(caller, true);
-				if (ts != null) ts.splitDone(split, caller);
+				if (modules != null) modules.splitDone(split, caller);
 				for (s => from in files[split].needs) if (from < 0) files[caller].needs.set(s, from);
 			case ULocals(names, file):
 				for (n in names) {
@@ -612,8 +616,7 @@ class Generator {
 	function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
 		var p = new Printer(tight);
 		if (names == null) names = f.names;
-		if (ts != null) ts.printer(p, f, names);
-		if (modules != null) modules.printer(p, f);
+		if (modules != null) modules.printer(p, f, names);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
@@ -637,7 +640,7 @@ class Generator {
 					from: i,
 					to: j,
 					smap: f.smap == null ? null : f.smap.child(),
-					names: ts != null ? new TypeNames() : null
+					names: typed ? new TypeNames() : null
 				});
 				i = j;
 			}
@@ -779,7 +782,7 @@ class Generator {
 	// a method's function; TypeScript: one of several signatures (@:overload) takes and returns anything
 	function methodFn(lower:Lower, f:TClassField, fn:TFunc, e:TExpr):Fn {
 		var l = lower.func(fn, false, e.epos, f.cfType, f.cfParams);
-		if (ts != null) ts.method(f, l);
+		if (modules != null) modules.method(f, l);
 		return l;
 	}
 
@@ -792,14 +795,14 @@ class Generator {
 		if (hasClassFlag(c, CInterface)) return {name: item.sym, superClass: null, members: members};
 		lower.cls = c;
 		// (TypeScript: its variables declared, its abstract methods)
-		if (ts != null) ts.declarations(c, member);
+		if (modules != null) modules.declarations(c, member);
 		switch c.clConstructor == null ? null : c.clConstructor.cfExpr {
 			case e = {eexpr: TFunction(f)}:
 				lower.prepare(e);
 				lower.ctorOf = c;
 				var l = lower.func(f, false, e.epos, c.clConstructor.cfType);
 				lower.ctorOf = null;
-				if (ts != null) ts.constructor(c, l);
+				if (modules != null) modules.constructor(c, l);
 				member(MMethod(KName("constructor"), l, false, MkConstructor));
 			case _:
 		}
@@ -813,18 +816,18 @@ class Generator {
 			case [Method(_), e = {eexpr: TFunction(fn)}]:
 				lower.prepare(e);
 				var l = methodFn(lower, f, fn, e);
-				if (ts != null) ts.staticMethod(c, f, l);
+				if (modules != null) modules.staticMethod(c, f, l);
 				member(prot(f, MMethod(fieldKey(Lower.staticName(modules != null, c, f), sns(c)), l, true, MkMethod)), f);
 			// (Type.getClassFields: a variable without a value is a field too)
 			case [Var(_), null] if (u.feature("Type.getClassFields") && isPhysicalField(f)):
 				item.statics.push(f);
 				item.values.set(f, ex(ENull));
 			// (TypeScript: declared, as Haxe has it)
-			case [Var(_), null] if (ts != null && isPhysicalField(f)):
-				member(ts.staticDeclaration(c, f), f);
+			case [Var(_), null] if (typed && isPhysicalField(f)):
+				member(modules.staticDeclaration(c, f), f);
 			case [_, null]:
 			case [_, {eexpr: TConst(TNull)}] if (!u.feature("Type.getClassFields")):
-				if (ts != null && isPhysicalField(f)) member(ts.staticDeclaration(c, f), f);
+				if (typed && isPhysicalField(f)) member(modules.staticDeclaration(c, f), f);
 			case [_, e]:
 				lower.prepare(e);
 				item.statics.push(f);
@@ -845,7 +848,7 @@ class Generator {
 			tparams: c.clParams,
 			superArgs: c.clSuper == null ? null : c.clSuper.params.toArray(),
 			isAbstract: hasClassFlag(c, CAbstract),
-			interfaces: ts != null ? [for (i in c.clImplements) TInst(i.cls, i.params)] : null
+			interfaces: typed ? [for (i in c.clImplements) TInst(i.cls, i.params)] : null
 		};
 	}
 
@@ -967,7 +970,7 @@ class Generator {
 				taken.set(flat, true);
 			}
 		}
-		if (ts != null) ts.name((s, fallback) -> pick(s, fallback, taken));
+		if (modules != null) modules.ownNames((s, fallback) -> pick(s, fallback, taken));
 		for (r in requires) pick(r.sym, r.sym.hint + "$", taken);
 		if (modules != null) modules.name(taken, named, pick) else bundler.name(taken, named, pick);
 	}
@@ -1078,7 +1081,7 @@ class Generator {
 			body.push(st(SBlank));
 		}
 		// (TypeScript: the file's abstracts' types, first)
-		if (ts != null) ts.fileTypes(file, body);
+		if (modules != null) modules.fileTypes(file, body);
 		return body;
 	}
 
@@ -1093,7 +1096,7 @@ class Generator {
 			case TClassDecl(c) if (fieldsModule(c) != null):
 				moduleFieldsDecl(body, item, c, deferredStatics, exposed);
 			case TClassDecl(c) if (hasClassFlag(c, CInterface)):
-				if (ts != null) body.push(exp(st(SInterface(item.sym, c))));
+				if (typed) body.push(exp(st(SInterface(item.sym, c))));
 				return false;
 			case TClassDecl(c):
 				var r = classDecl(body, item, c, after, deferredStatics, exposed);
@@ -1140,8 +1143,8 @@ class Generator {
 				head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
 				// (modules: after the file's classes)
 				var target = Lower.field(ex(EId(item.sym)), f.cfName, sns(c));
-				if (ts != null) {
-					var a = ts.staticAssigned(item, c, f);
+				if (modules != null) {
+					var a = modules.staticAssigned(item, c, f, target, v);
 					target = a.target;
 					v = a.value;
 				}
@@ -1166,7 +1169,7 @@ class Generator {
 		var object = switch c.clKind {
 			case KAbstractImpl(a) if (modules != null && abstractTypes.exists(a)):
 				// (TypeScript: an enum abstract's values, constants of their own types)
-				var consts = ts != null ? ts.enumConsts(a, c, d.name.name) : new Map<String, Ex>();
+				var consts = modules.enumConsts(a, c, d.name.name);
 				var o = objectOf(members, assigned, consts);
 				if (o == null) abstractClasses.set(a, true);
 				// (an enum abstract's values the program has inline only: its object's still, first)
@@ -1179,7 +1182,7 @@ class Generator {
 					o = missing.concat(o);
 				}
 				// (`as const`: where nothing assigns its statics, an enum abstract's: its values' types as they are)
-				if (o != null && ts != null && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
+				if (o != null && typed && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
 					case MProtected(MField(KField(n, _) | KName(n), _, true, _)) | MField(KField(n, _) | KName(n), _, true, _): !consts.exists(n);
 					case _: false;
 				}))
@@ -1211,7 +1214,7 @@ class Generator {
 				case KPrivate(_): throw "assert";
 			}, p.value)))));
 		} else {
-			if (ts != null && TypeScript.staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
+			if (typed && TsWriter.staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
 			cls = {
 				name: d.name,
 				superClass: d.superClass,
@@ -1282,7 +1285,7 @@ class Generator {
 		for (f in c.clStatics)
 			Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName,
 				s -> {
-					var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), Lower.member(ts != null ? ex(EAs(ex(EId(item.sym)))) : ex(EId(item.sym)), f.cfName)]))));
+					var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), Lower.member(typed ? ex(EAs(ex(EId(item.sym)))) : ex(EId(item.sym)), f.cfName)]))));
 					if (f.cfKind.match(Method(_))) body.push(e) else later.push(e);
 				});
 	}
@@ -1303,7 +1306,7 @@ class Generator {
 				case TFun(s) if (s.args.length > 0):
 					var ps = [for (a in s.args) new Sym(SLocal, RESERVED.exists(a.name) ? "$" + a.name : a.name)];
 					var fnBody = [for (i in 0...ps.length) st(SExpr(ex(EAssign("=", Lower.field(ex(EThis), s.args[i].name, NEnumParam(e)), ex(EId(ps[i]))))))];
-					ex(EFn({params: ps, rest: false, arrow: false, body: fnBody, thisAny: ts != null ? true : null, ctor: true, contextual: true}));
+					ex(EFn({params: ps, rest: false, arrow: false, body: fnBody, thisAny: typed ? true : null, ctor: true, contextual: true}));
 				case _:
 					ex(ENull);
 			}
@@ -1320,8 +1323,8 @@ class Generator {
 			if (args.length < 2) args.push(ex(ENull));
 			args.push(ex(EArray([for (n in names) ex(EStr(n))])));
 		}
-		if (ts != null) index();
-		body.push(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, ts != null ? ts.enumIndex : null))));
+		if (typed) index();
+		body.push(exp(st(SEnum(item.sym, ex(ECall(rt("declareEnum"), args)), e, typed ? modules.enumIndex() : null))));
 		return args;
 	}
 }

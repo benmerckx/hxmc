@@ -1118,7 +1118,7 @@ class Lower {
 		}
 		// (TypeScript: as the function takes them; a generic enum's constructor as a function, of which TypeScript infers
 		// none of the type arguments from the other's)
-		// (an abstract's method: its `this` the abstract, as TypeScript.staticMethod declares it)
+		// (an abstract's method: its `this` the abstract, as TsWriter.staticMethod declares it)
 		var self = switch callee.eexpr {
 			case TField(_, FStatic({clKind: KAbstractImpl(a)}, cf)) if (ts && hasClassFieldFlag(cf, CfImpl) && !hasClassFieldFlag(cf, CfAbstractConstructor)
 				&& Casts.branded(a)):

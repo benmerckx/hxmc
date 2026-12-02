@@ -14,30 +14,30 @@ using StringTools;
 // TypeScript's output (es-modules, an output named `.ts`, docs/js.md): what the generator does beyond JavaScript's. The
 // files' types as the printer asks for them (Ts), what Haxe's code declares implicitly (its classes' variables, abstract
 // methods), the casts past what TypeScript checks and Haxe does not, the declarations beside the files (the externs', the
-// abstracts' types)
+// abstracts' types). Its files are ModuleWriter's.
 @:access(hxmc.es.Generator)
-class TypeScript {
-	final gen:Generator;
+class TsWriter extends ModuleWriter {
 	// a binding of its own, which TypeScript narrows `x[index]` by, imported from the runtime; the files that use it
-	public final enumIndex = new Sym(SLocal, "index");
+	final indexSym = new Sym(SLocal, "index");
 	public final indexFiles = new Map<Int, Bool>();
 	// Haxe's `EnumValue`, the base of an enum's values' types, imported from the runtime as a type
 	public final enumValueType = new Sym(SLocal, "EnumValue");
 
-	public function new(gen:Generator) {
-		this.gen = gen;
-	}
-
 	// an enum value's index's key, in the file being lowered (Generator.current)
-	public function index():Ex {
+	override public function index():Ex {
 		gen.rtUsed.set("index", true);
 		gen.rtFiles.set(gen.current, true);
 		indexFiles.set(gen.current, true);
-		return ex(EId(enumIndex));
+		return ex(EId(indexSym));
 	}
 
+	override public function enumIndex():Null<Sym> return indexSym;
+
 	// a printer's types, as file f names them (`names`: what it names, which the file then imports)
-	public function printer(p:Printer, f:OutFile, names:TypeNames) p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), gen.props);
+	override public function printer(p:Printer, f:OutFile, names:TypeNames) {
+		p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), gen.props);
+		super.printer(p, f, names);
+	}
 
 	// (code names it: TypeNames.enumValue, which its file's imports take)
 	public function enumValueRef(names:TypeNames):String {
@@ -91,25 +91,25 @@ class TypeScript {
 	}
 
 	// the names of its own bindings, apart from the program's
-	public function name(pick:(Sym, String) -> Void) {
-		pick(enumIndex, "index$");
+	override public function ownNames(pick:(Sym, String) -> Void) {
+		pick(indexSym, "index$");
 		pick(enumValueType, "EnumValue$");
 	}
 
 	// (the runtime's, which a split's code uses: imported by the caller too)
-	public function splitDone(split:Int, caller:Int) if (indexFiles.exists(split)) indexFiles.set(caller, true);
+	override public function splitDone(split:Int, caller:Int) if (indexFiles.exists(split)) indexFiles.set(caller, true);
 
 	// what file f imports of the runtime beside `$hx`
-	public function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {
-		if (indexFiles.exists(f.id)) names.push(as(enumIndex, "index"));
+	override function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {
+		if (indexFiles.exists(f.id)) names.push(as(indexSym, "index"));
 		if (f.names.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
 	}
 
 	// a function of any arguments, returning anything: one of several signatures (@:overload), a constructor in two steps
 	// (filters.ES6Ctors: `_hx_constructor` and the constructor that calls it, which a subclass calls without its arguments)
-	public function method(f:TClassField, l:Fn) if (f.cfOverloads.length > 0 || Meta.has(Meta.Overload, f.cfMeta) || f.cfName == "_hx_constructor") widen(l);
+	override public function method(f:TClassField, l:Fn) if (f.cfOverloads.length > 0 || Meta.has(Meta.Overload, f.cfMeta) || f.cfName == "_hx_constructor") widen(l);
 
-	public function constructor(c:TClass, l:Fn) if (Lambda.exists(c.clFields, x -> x.cfName == "_hx_constructor")) widen(l);
+	override public function constructor(c:TClass, l:Fn) if (Lambda.exists(c.clFields, x -> x.cfName == "_hx_constructor")) widen(l);
 
 	static function widen(l:Fn) {
 		for (p in l.params) p.type = TDynamic(null);
@@ -119,7 +119,7 @@ class TypeScript {
 
 	// an abstract's method: its `this` taken as the abstract, as its callers have it, its code's the underlying type, as
 	// Haxe has it (`m(self: A) { let this1: V = (self as any); ... }`)
-	public function staticMethod(c:TClass, f:TClassField, l:Fn) {
+	override public function staticMethod(c:TClass, f:TClassField, l:Fn) {
 		var a = switch c.clKind {
 			case KAbstractImpl(a): a;
 			case _: return;
@@ -139,7 +139,7 @@ class TypeScript {
 	}
 
 	// a class's variables, declared; its abstract methods
-	public function declarations(c:TClass, member:(Member, ?TClassField) -> Void) for (f in c.clFields) switch f.cfKind {
+	override public function declarations(c:TClass, member:(Member, ?TClassField) -> Void) for (f in c.clFields) switch f.cfKind {
 		case Var(_) if (isPhysicalField(f)):
 			member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, ins(c)), f.cfType, false))), f);
 		case Method(_) if (f.cfExpr == null && hasClassFlag(c, CAbstract)):
@@ -148,12 +148,12 @@ class TypeScript {
 	}
 
 	// a static variable of no value in the class, declared, as Haxe has it
-	public function staticDeclaration(c:TClass, f:TClassField):Member
+	override public function staticDeclaration(c:TClass, f:TClassField):Null<Member>
 		return prot(f, readonly(f, MDeclare(fieldKey(f.cfName, sns(c)), f.cfType, true)));
 
 	// a class's static assigned from outside it: past `protected` and `readonly`, its value lowered as code outside the
 	// class (past `protected` too)
-	public function staticAssigned(item:Item, c:TClass, f:TClassField):{target:Ex, value:Ex} {
+	override public function staticAssigned(item:Item, c:TClass, f:TClassField, target:Ex, value:Ex):{target:Ex, value:Ex} {
 		var self = ex(EId(item.sym));
 		return {
 			target: Properties.readonlyVar(f) ? Lower.field(ex(EAs(self)), f.cfName, sns(c))
@@ -168,7 +168,7 @@ class TypeScript {
 	}
 
 	// an enum abstract's values, constants of their own types (Casts.enumConstEx), by name
-	public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> {
+	override public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> {
 		var consts = new Map<String, Ex>();
 		for (f in c.clStatics) {
 			var v = Casts.enumConst(f);
@@ -188,7 +188,7 @@ class TypeScript {
 	}
 
 	// a file's abstracts' types, first in it
-	public function fileTypes(file:OutFile, body:Array<St>) {
+	override public function fileTypes(file:OutFile, body:Array<St>) {
 		var types = abstractTypesOf(file);
 		for (i in 0...types.length) body.insert(i, types[i]);
 	}
@@ -216,7 +216,7 @@ class TypeScript {
 
 	// (TypeScript) the runtime's type: its symbols unique (a class's computed keys), the base of enums' values (exported:
 	// the files that name it import it), `declareEnum`'s; the rest `any`
-	static final RUNTIME = "declare namespace Hx {
+	static final RUNTIME_TYPES = "declare namespace Hx {
 " + [
 		for (s in ["name", "interfaces", "properties", "staticProperties", "isInterface", "fields", "index", "constructs", "enumOf", "closures"])
 			"\tconst " + s + ": unique symbol;\n"
@@ -234,11 +234,11 @@ export type EnumValue = Hx.EnumValue;
 
 	// the runtime's module: unchecked, its type declared, a split's file by its name and the runtime's own extension (`.ts`
 	// as it is, `.js` compiled), the index's key as TypeScript narrows by it
-	public function runtimeModule(source:String):String {
+	override function runtimeModule(source:String):String {
 		var index = gen.rtUsed.exists("index");
 		if (source == "") source = "const $hx = {};\n";
 		source = source.replace("new URL($hx.files[name] + \".js\", ", "new URL($hx.files[name] + import.meta.url.slice(import.meta.url.lastIndexOf(\".\")), ");
-		return "// @ts-nocheck\n" + RUNTIME + "export " + source.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {")
+		return "// @ts-nocheck\n" + RUNTIME_TYPES + "export " + source.replace("const $hx = {", "const $hx: typeof Hx & { [k: string]: any } = {")
 			+ (index ? "export const index: typeof Hx.index = $hx.index;\n" : "");
 	}
 
@@ -246,7 +246,7 @@ export type EnumValue = Hx.EnumValue;
 	// themselves (Dts), global (a namespace per package), but the std's, whose TypeScript's library has (its own
 	// declarations); a path several externs have is `any`, one of `window`'s a property of the Window interface;
 	// the program's types they name by their modules (`import("./pack/A.ts").A`)
-	public function written(dir:String) {
+	override function writeExterns(dir:String) {
 		var globals = new Map<TClass, String>();
 		for (t in gen.com.types) switch t {
 			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !gen.isRequire(c) && !gen.byPath.exists(dot(c.clPath))):

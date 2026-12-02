@@ -89,7 +89,7 @@ abstract class StaticsPlacement {
 			if (gen.splitCalls.exists(e)) return;
 			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
 			// object's class)
-			if (gen.ts != null && inFn > 0) switch e.eexpr {
+			if (gen.typed && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
 					var a = Casts.enumOfValue(e.etype);
 					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));

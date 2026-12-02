@@ -163,7 +163,7 @@ class ModuleWriter {
 
 	// `globalThis.x = x` for those names
 	public function globalized(init:Array<St>):Array<St> {
-		return [for (n in rawGlobals(init)) st(SRaw((gen.ts != null ? "(globalThis as any)." : "globalThis.") + n + " = " + n + ";"))];
+		return [for (n in rawGlobals(init)) st(SRaw((gen.typed ? "(globalThis as any)." : "globalThis.") + n + " = " + n + ";"))];
 	}
 
 	// a file's imports: the runtime, then what it needs of the files it imports (in their order, all of them: the
@@ -172,7 +172,7 @@ class ModuleWriter {
 		var b = new StringBuf();
 		function as(s:Sym, n:String) return s.name == n ? n : n + " as " + s.name;
 		var rtNames = gen.rtFiles.exists(f.id) ? ["$hx"] : [];
-		if (gen.ts != null) gen.ts.runtimeImports(f, rtNames, as);
+		runtimeImports(f, rtNames, as);
 		if (rtNames.length > 0)
 			b.add("import " + (gen.rtFiles.exists(f.id) ? "" : "type ") + "{ " + rtNames.join(", ") + " } from " + Printer.quote(rel(path, RUNTIME)) + ";\n");
 		if (barrelMembers.exists(f.id)) {
@@ -222,8 +222,8 @@ class ModuleWriter {
 
 	// ------------------------------------------------------------------ what the files' declarations are, by the layout
 
-	// a printer of file f's code: a split's call loads the modules its code needs
-	public function printer(p:Printer, f:OutFile) p.splitImport = id -> gen.splitImports.splitImport(f.id, id);
+	// a printer of file f's code (`names`: what a part of it names, TsWriter): a split's call loads the modules its code needs
+	public function printer(p:Printer, f:OutFile, names:TypeNames) p.splitImport = id -> gen.splitImports.splitImport(f.id, id);
 
 	// (an item's declaration, as written in its file: `pieces`, its class, object or enum)
 	public function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
@@ -233,6 +233,52 @@ class ModuleWriter {
 
 	// (a module's fields, before their declarations: what else the file has of them, `deferredStatics`)
 	public function moduleFields(item:Item, c:TClass, deferredStatics:Array<St>) {}
+
+	// ------------------------------------------------------------------ what TypeScript's output adds (TsWriter): nothing here
+
+	// an enum value's index's key, in the file being lowered
+	public function index():Ex return gen.rt("index");
+
+	// the binding of the index's key (null: the runtime's)
+	public function enumIndex():Null<Sym> return null;
+
+	// (a split's code done: what it uses, imported by the caller too)
+	public function splitDone(split:Int, caller:Int) {}
+
+	// the names of the writer's own bindings, apart from the program's
+	public function ownNames(pick:(Sym, String) -> Void) {}
+
+	// a method's, a constructor's, an abstract's method's function
+	public function method(f:TClassField, l:Fn) {}
+
+	public function constructor(c:TClass, l:Fn) {}
+
+	public function staticMethod(c:TClass, f:TClassField, l:Fn) {}
+
+	// a class's members declared beside its code
+	public function declarations(c:TClass, member:(Member, ?TClassField) -> Void) {}
+
+	// a static variable of no value in the class (null: none)
+	public function staticDeclaration(c:TClass, f:TClassField):Null<Member> return null;
+
+	// a class's static assigned from outside it: what is assigned, and its value
+	public function staticAssigned(item:Item, c:TClass, f:TClassField, target:Ex, value:Ex):{target:Ex, value:Ex}
+		return {target: target, value: value};
+
+	// an enum abstract's values, by name, its object has as they are
+	public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> return new Map();
+
+	// what a file has first
+	public function fileTypes(file:OutFile, body:Array<St>) {}
+
+	// what file f imports of the runtime beside `$hx`
+	function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {}
+
+	// the runtime's module
+	function runtimeModule(source:String):String return "export " + source;
+
+	// (after the files: what else is beside them)
+	function writeExterns(dir:String) {}
 
 	// a static its module cannot initialize as it runs: initialized when first read, its value in a #private field
 	//   static #x; static #x_ready = false;
@@ -285,7 +331,7 @@ class ModuleWriter {
 				var item = a.aImpl == null ? null : gen.byPath.get(dot(a.aImpl.clPath));
 				// (an enum abstract of no implementation, its functions inline: its values' object, of its type's name)
 				var values = Casts.enumValues(a) != null;
-				if (item != null) gen.abstractTypes.set(a, {sym: item.sym, file: item.file}) else if (gen.ts != null || values) {
+				if (item != null) gen.abstractTypes.set(a, {sym: item.sym, file: item.file}) else if (gen.typed || values) {
 					var s = new Sym(SType(t), a.aPath.name);
 					gen.typeOnly.push(s);
 					gen.abstractTypes.set(a, {sym: s, file: moduleFile(a.aModule.mPath)});
@@ -428,7 +474,7 @@ class ModuleWriter {
 		var written = new Map<String, Bool>();
 		// (the modules, in parallel)
 		var head = gen.header();
-		var mods = [for (f in files) if (f.id != 0 && f.path != null && (hasValue(f) || gen.ts != null)) f];
+		var mods = [for (f in files) if (f.id != 0 && f.path != null && (hasValue(f) || gen.typed)) f];
 		for (f in mods) sys.FileSystem.createDirectory(Path.directory(Path.join([dir, f.path])));
 		gen.parallel(mods, f -> {
 			var b = new StringBuf();
@@ -443,9 +489,9 @@ class ModuleWriter {
 		// (the runtime)
 		var rt = new StringBuf();
 		rt.add(gen.header());
-		rt.add(gen.ts != null ? gen.ts.runtimeModule(rtSource) : "export " + rtSource);
+		rt.add(runtimeModule(rtSource));
 		sys.io.File.saveContent(Path.join([dir, RUNTIME]), rt.toString());
-		if (gen.ts != null) gen.ts.written(dir);
+		writeExterns(dir);
 		// (the entry: the included files first, as they are, a module the entry imports before anything else)
 		var entry = Path.withoutDirectory(gen.com.file);
 		var b = new StringBuf();

@@ -106,7 +106,7 @@ class SplitImports {
 		}
 		// (`import(a).then((m0) => import(b).then((m1) => [m0, m1]))`, beside those that have run)
 		var ms = [for (k in 0...fresh.length) "m" + k];
-		var seq = "[" + ms.join(comma) + "]" + (gen.ts != null ? " as const" : "");
+		var seq = "[" + ms.join(comma) + "]" + (gen.typed ? " as const" : "");
 		var k = fresh.length;
 		while (k-- > 0) seq = imp(fresh[k]) + ".then((" + ms[k] + ")" + arrow + seq + ")";
 		if (ran.length == 0) return {load: seq, pattern: pattern(partsOf(fresh))};
