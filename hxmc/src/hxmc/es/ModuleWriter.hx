@@ -59,6 +59,8 @@ class ModuleWriter extends Generator {
 
 	override function orderFiles() order.order();
 
+	override function exp(s:St):St return st(SExport(s));
+
 	// (after the types are collected: the entry's clash with a module, the cycles of super classes, the abstracts' types)
 	override function collected() {
 		order.entryClash();

@@ -32,6 +32,8 @@ class Item {
 	public final inBody = new Map<TClassField, Bool>();
 	// (modules) those not in the body assigned after its file's classes (the others lazy)
 	public final atEnd = new Map<TClassField, Bool>();
+	// (modules) the others, lazy
+	public final lazy = new Map<TClassField, Bool>();
 	public var initInBody = true;
 	// (modules) its `__init__` runs in the entry
 	public var initLate = false;
@@ -145,8 +147,6 @@ abstract class Generator {
 	// what the generator is asked to do (Options)
 	final options:Options;
 	// the layout: bundled (-D hxmc.js=es), or modules (-D hxmc.js=es-modules); one of them
-	// es-modules (ModuleWriter), else the bundle (Bundler)
-	final modular:Bool;
 	// TypeScript's output (an output named `.ts`, es-modules: TsWriter)
 	final typed:Bool;
 	final ext:String;
@@ -162,7 +162,6 @@ abstract class Generator {
 		this.options = options;
 		splits = new Splits(com);
 		for (c in splits.chunks) files.push(new OutFile(files.length, c));
-		modular = !options.layout.match(Bundled(_));
 		typed = options.layout.match(Modules(Ts));
 		placement = newPlacement();
 		ext = typed ? ".ts" : ".js";
@@ -272,6 +271,15 @@ abstract class Generator {
 
 	// (after the statics are placed)
 	function lowerLateInits() {}
+
+	// (the bundle: a split's initializers, functions of their captures, in its file; modules: none, its code is where it
+	// is called, splitsInline)
+	function splitInits(unit:(Int, Lowering->Void)->Void) {}
+
+	function splitsInline():Bool return true;
+
+	// the names no binding takes (the bundle: its code's locals', the runtime's globals)
+	function reserveNames(taken:Map<String, Bool>) {}
 
 	// (the bundle's names: a binding used, a scope entered, a binding declared in it)
 	function used(s:Sym) {}
@@ -426,7 +434,7 @@ abstract class Generator {
 	public function type(t:ModuleType, p:Pos):Ex {
 		switch t {
 			case TClassDecl(c) if (isRequire(c)):
-				return use(requires.get(dot(c.clPath)).sym, modular ? -1 : 0);
+				return use(requires.get(dot(c.clPath)).sym, -1);
 			// (an extern of a class the program has, by its @:native path: that class)
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				var item = byPath.get(dot(c.clPath));
@@ -812,18 +820,7 @@ abstract class Generator {
 			mainCode = lower.statements(com.main.mainExpr);
 			u.done(lower);
 		});
-		// (a split's initializers: functions of their captures, in its file; modules: none, its code is where it is called)
-		if (!modular) for (f in files) if (isSplit(f)) unit(f.id, u -> for (s in f.chunk.splits) {
-			var lower = u.lower();
-			var fn:TFunc = {
-				tfArgs: haxe.ds.Vector.fromArrayCopy([for (v in s.captures) {variable: v, defaultValue: (null : TExpr)}]),
-				tfType: s.fn.tfType,
-				tfExpr: s.fn.tfExpr
-			};
-			lower.prepare(s.fn.tfExpr);
-			f.inits[s.index] = lower.func(fn, true, s.call.epos);
-			u.done(lower);
-		});
+		splitInits((file, run) -> unit(file, run));
 		var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", "lower", "units"]);
 		parallel(units, u -> u.run(u));
 		stop();
@@ -1036,15 +1033,10 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ names
 
-	static final RUNTIME_GLOBALS = ["Symbol", "Object", "Array", "Function", "Map", "URL"];
-
 	function name() {
 		var taken = new Map<String, Bool>();
 		for (k in RESERVED.keys()) taken.set(k, true);
-		// (the bundle: one scope, the code's locals' names too; the globals the runtime's code names, which a type of that
-		// name would shadow (tsc-haxe's `Symbol`). Modules: a file's names are its own, its code's locals only)
-		if (!modular) for (k in localNames.keys()) taken.set(k, true);
-		if (!modular) for (k in RUNTIME_GLOBALS) taken.set(k, true);
+		reserveNames(taken);
 		for (k in globals.keys()) taken.set(k, true);
 		for (k in rawWords.keys()) taken.set(k, true);
 		taken.set("$hx", true);
@@ -1233,16 +1225,16 @@ abstract class Generator {
 		var later:Array<Member> = [];
 		for (f in item.statics) {
 			var v = item.values.get(f);
-			if (!item.inBody.get(f) && modular && !item.atEnd.exists(f)) {
+			if (item.lazy.exists(f)) {
 				for (m in lazy(item, f, v)) later.push(m);
 			} else if (!item.inBody.get(f)) {
 				head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
-				// (modules: after the file's classes)
+				// (after the file's classes, else after its types)
 				var target = Lower.field(ex(EId(item.sym)), f.cfName, sns(c));
 				var a = staticAssigned(item, c, f, target, v);
 				target = a.target;
 				v = a.value;
-				(modular ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
+				(item.atEnd.exists(f) ? after : deferredStatics).push(st(SExpr(ex(EAssign("=", target, v)))));
 			} else if (f.cfExpr == null || f.cfExpr.eexpr.match(TFunction(_))) head.push(accessors.staticMember(c, f, v));
 			else later.push(accessors.staticMember(c, f, v));
 		}
@@ -1339,7 +1331,8 @@ abstract class Generator {
 	function classStatement(item:Item, cls:ClassDecl):St return exp(st(SClass(writtenClass(item, cls))));
 
 	// a top-level declaration, exported (modules)
-	function exp(s:St):St return modular ? st(SExport(s)) : s;
+	// a declaration as its file has it (modules: exported)
+	function exp(s:St):St return s;
 
 	// a module's fields (Haxe 5's module-level functions and variables) as declarations at the file's top level, a variable
 	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose

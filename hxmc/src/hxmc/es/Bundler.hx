@@ -42,6 +42,31 @@ class Bundler extends Generator {
 	// the file a type's declaration goes in: its split's, else main
 	function newPlacement():StaticsPlacement return new BundledPlacement(this);
 
+	// (one scope: the code's locals' names too; the globals the runtime's code names, which a type of that name would
+	// shadow (tsc-haxe's `Symbol`))
+	static final RUNTIME_GLOBALS = ["Symbol", "Object", "Array", "Function", "Map", "URL"];
+
+	override function reserveNames(taken:Map<String, Bool>) {
+		for (k in localNames.keys()) taken.set(k, true);
+		for (k in RUNTIME_GLOBALS) taken.set(k, true);
+	}
+
+	override function splitsInline():Bool return false;
+
+	override function splitInits(unit:(Int, Lowering->Void)->Void) {
+		for (f in files) if (isSplit(f)) unit(f.id, u -> for (s in f.chunk.splits) {
+			var lower = u.lower();
+			var fn:TFunc = {
+				tfArgs: haxe.ds.Vector.fromArrayCopy([for (v in s.captures) {variable: v, defaultValue: (null : TExpr)}]),
+				tfType: s.fn.tfType,
+				tfExpr: s.fn.tfExpr
+			};
+			lower.prepare(s.fn.tfExpr);
+			f.inits[s.index] = lower.func(fn, true, s.call.epos);
+			u.done(lower);
+		});
+	}
+
 	function itemFile(t:ModuleType, m:ModuleDef):Int {
 		if (!splits.hasSplits()) return 0;
 		var info = splits.info(t);
@@ -82,7 +107,11 @@ class Bundler extends Generator {
 			timed("print", () -> decls = printAll(docs));
 			// (a binding a file takes from another: the file it is in adds it to the scope)
 			var exported = [for (f in files) f.id => new Map<Sym, Bool>()];
-			for (f in files) for (s => from in f.needs) exported.get(from).set(s, true);
+			for (f in files) for (s => from in f.needs) {
+				// (a require: declared at the top of the main file)
+				var home = from < 0 ? 0 : from;
+				if (home != f.id) exported.get(home).set(s, true);
+			}
 			var bodies = [for (f in files) decls[f.id] + tail(f, exported.get(f.id))];
 			// (the splits first, named by their code's hashes, in parallel: the main file maps their names to their files)
 			var splitFiles = [for (f in files) if (isSplit(f)) f];

@@ -185,7 +185,7 @@ abstract class StaticsPlacement {
 		return true;
 	}
 
-	// sets each item's initInBody and inBody (and, modules, initLate and atEnd)
+	// sets each item's initInBody and inBody (and, modules, initLate, atEnd and lazy)
 	public function place() {
 		decide();
 		if (gen.options.orderReport) {
@@ -270,9 +270,11 @@ class ModulePlacement extends StaticsPlacement {
 			if (init != null && !item.initInBody) item.initLate = !ready(item, init);
 			for (f in item.statics) item.inBody.set(f, !StaticsPlacement.valued(f) || ready(item, f.cfExpr));
 		}
-		// (a static that waits only for its file's classes (a class after its own): assigned after them, in order)
-		for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f) && readyAtEnd(item, f.cfExpr))
-			item.atEnd.set(f, true);
+		// (a static that waits only for its file's classes (a class after its own): assigned after them, in order; lazy
+		// otherwise)
+		for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f)) {
+			if (readyAtEnd(item, f.cfExpr)) item.atEnd.set(f, true) else item.lazy.set(f, true);
+		}
 	}
 
 	// whether what e reaches is initialized once item's file's classes are: another file's that has run, one of its own

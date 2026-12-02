@@ -131,7 +131,7 @@ class Lowering implements Lower.Resolve {
 		return r;
 	}
 
-	public function splitsInline():Bool return gen.modular;
+	public function splitsInline():Bool return gen.splitsInline();
 
 	// (FieldNames.isDyn's memo, the lowering's own)
 	final dyn = new Map<TAbstract, Int>();
