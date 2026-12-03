@@ -96,6 +96,8 @@ enum abstract Op(Int) to Int {
 	var Return = 0x0F;
 	var Call = 0x10;
 	var CallIndirect = 0x11;
+	var ReturnCall = 0x12;
+	var ReturnCallIndirect = 0x13;
 	var CatchAll = 0x19; // legacy
 	var Drop = 0x1A;
 	var Select = 0x1B;

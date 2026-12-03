@@ -68,6 +68,11 @@ class WasmGen {
 	// the last exception a pad caught (an exnref global; LinkWasm)
 	public static inline var EXNREF = "rt_exnref";
 
+	// runtime thread-locals that always hold wasm32 linear-memory addresses (< 2^32)
+	// and are primarily consumed as i32
+	public static function isI32Global(sym:Null<String>):Bool
+		return sym == SP || sym == STACK_LO || sym == HANDLER || sym == "rt_sp" || sym == "rt_sp_hw";
+
 	var obj:Obj;
 	var legacyEh:Bool; // legacy exception handling (try/catch_all/rethrow) instead of try_table and exnref
 	var f:MFunc;
@@ -82,6 +87,7 @@ class WasmGen {
 	var kids:Vector<Array<MBlock>>;
 	var isLoop:Vector<Bool>;
 	var isMerge:Vector<Bool>;
+	var inTryBlk:Vector<Bool>;
 	var tryAddr:Vector<Int>; // block id of a try body's first block -> the handler's address value (-1)
 	var tryHandler:Vector<MBlock>;
 	var hasHandlers = false;
@@ -90,13 +96,18 @@ class WasmGen {
 	var uses:Vector<Int>;
 	var folded:Vector<Bool>;
 	var narrow:Vector<Bool>; // I64 values computed as i32 (`narrowing`)
+	var narrowCmp:Vector<Bool>; // I64 Cmp instructions narrowed to unsigned i32 on proven u32 operands
+	var alias:Vector<Int>; // value id -> canonical value id (no-op Copy / narrowed SExt/ZExt / Trunc)
 	var local:Vector<Int>;
 	var localTys:Array<Int> = []; // the types of the locals after the parameters
 	var nparams:Int;
-	var fp = -1; // the frame pointer's local
+	var fp = -1; // the frame pointer's local (i32)
+	var needsSpSave = false; // whether the prologue/epilogue must write SP
 	var frameSize = 0;
 	var slotOff:Vector<Int> = vector();
-	var scratch = new Map<Int, Int>(); // wasm type -> a scratch local (atomics)
+	var tailCall:Vector<Null<MIns>>; // block id -> call merged into Ret as return_call(_indirect)
+	var isTailCallee:Vector<Bool>;
+	var scratch = new Map<Int, Int>(); // wasm type -> a scratch local (atomics, memcpy)
 	var ctx:Array<Ctx> = [];
 	// the last local.set written (its opcode's offset, the body's length after
 	// it, its local): a local.get of that local right after it makes it a local.tee
@@ -163,31 +174,36 @@ class WasmGen {
 		b = new Buf(1024);
 		nparams = f.params.length;
 		cfg();
-		analyze();
+		countUses();
 		narrowing();
+		elimAliases();
+		analyze();
 		frame();
+		findTailCalls();
 		coalesce();
 		// the prologue: the frame below the stack pointer
 		if (fp >= 0) {
 			global(Op.GlobalGet, SP);
-			op(Op.I64Const);
+			op(Op.I32Const);
 			Enc.sleb(b, frameSize);
-			op(Op.I64Sub);
+			op(Op.I32Sub);
 			op(Op.LocalTee);
 			Enc.uleb(b, fp);
 			global(Op.GlobalGet, STACK_LO);
-			op(Op.I64LtU);
+			op(Op.I32LtU);
 			op(Op.If);
 			b.u8(Enc.VOID);
 			op(Op.Call);
 			relocs.push({off: b.len, kind: RWasmFunc, sym: STACK_OVERFLOW, addend: 0});
 			Enc.uleb5(b, 0);
 			op(Op.End);
-			op(Op.LocalGet);
-			Enc.uleb(b, fp);
-			global(Op.GlobalSet, SP);
+			if (needsSpSave) {
+				op(Op.LocalGet);
+				Enc.uleb(b, fp);
+				global(Op.GlobalSet, SP);
+			}
 		}
-		doTree(f.entry);
+		doTree(f.entry, null);
 		// (the end of a function ending in a return is not reached)
 		if (f.ret != Void && retAt != b.len) op(Op.Unreachable);
 		op(Op.End);
@@ -291,6 +307,7 @@ class WasmGen {
 		// try bodies: a branch to a handler block (MirBuild.tryStmt)
 		tryAddr = MFunc.ints(nblk, -1);
 		tryHandler = new Vector(nblk);
+		inTryBlk = new Vector(nblk);
 		for (x in rpo) {
 			if (x.handler) {
 				hasHandlers = true;
@@ -308,6 +325,17 @@ class WasmGen {
 			tryAddr[tb.id] = sj.args[0];
 			tryHandler[tb.id] = hb;
 		}
+		if (hasHandlers)
+			for (x in rpo)
+				if (tryAddr[x.id] >= 0) {
+					var stack = [x];
+					while (stack.length > 0) {
+						var y = stack.pop();
+						inTryBlk[y.id] = true;
+						for (c in kids[y.id])
+							stack.push(c);
+					}
+				}
 	}
 
 	function setjmpOf(x:MBlock):Null<MIns> {
@@ -367,9 +395,56 @@ class WasmGen {
 	static inline function isWrite(i:MIns):Bool
 		return i.op == Store || i.op == TlsStore || (i.op == Call && !i.returnsTwice);
 
-	// the instructions of x that are written in order (not phis, not dead)
+	inline function canon(v:Int):Int
+		return alias[v];
+
+	inline function coperands(i:MIns, fn:Int->Void)
+		operands(i, v -> fn(alias[v]));
+
+	// the instructions of x that are written in order (not phis, not dead, not aliases)
 	function body(x:MBlock):Array<MIns>
-		return [for (i in x.ins) if (!i.dead && i.op != Phi) i];
+		return [for (i in x.ins) if (!i.dead && i.op != Phi && alias[i.id] == i.id) i];
+
+	function countUses() {
+		uses = MFunc.ints(vals.length, 0);
+		for (x in rpo)
+			for (i in x.ins)
+				if (!i.dead) operands(i, v -> uses[v]++);
+	}
+
+	static inline function noTrapPure(i:MIns):Bool
+		return pure(i) && i.op != Div && i.op != Rem && i.op != UDiv && i.op != URem;
+
+	// the first operand i evaluates before any other operand or side effect (-1: none)
+	function firstEvalOperand(i:MIns):Int
+		return switch i.op {
+			case TlsStore | Copy | Neg | Not | FNeg | FSqrt | FAbs | SExt | ZExt | Trunc | I2F | F2I | BitsToF | FToBits:
+				canon(i.a);
+			case Add | Sub | Mul | And | Or | Xor | Shl | Sar | Shr | Div | Rem | UDiv | URem | Rotr | FAdd | FSub | FMul | FDiv:
+				canon(i.a);
+			case Cmp:
+				var a = canon(i.a), b = canon(i.b);
+				var c:Cond = i.imm;
+				if ((c == CEq || c == CNe) && ety(a) != F64 && isZeroConst(a)) b else a;
+			case Select:
+				canon(i.b);
+			case Load | Store:
+				canon(i.a);
+			case Br:
+				var tt = i.targets[0], ff = i.targets[1];
+				(tt.handler || ff.handler || tt == ff) ? -1 : canon(i.a);
+			case Switch:
+				i.cases.length > 0 ? canon(i.a) : -1;
+			case Ret:
+				i.a >= 0 ? canon(i.a) : -1;
+			case Call if (!i.returnsTwice):
+				if (i.args.length > 0) (i.argTys.length > 0 && i.argTys[0] == Void ? -1 : canon(i.args[0]))
+				else if (i.sym == null) canon(i.a)
+				else -1;
+			case VOp:
+				i.a >= 0 ? canon(i.a) : -1;
+			case _: -1;
+		};
 
 	function analyze() {
 		var n = vals.length;
@@ -377,12 +452,13 @@ class WasmGen {
 		folded = new Vector(n);
 		for (x in rpo)
 			for (i in x.ins)
-				if (!i.dead) operands(i, v -> uses[v]++);
+				if (!i.dead && alias[i.id] == i.id) coperands(i, v -> uses[v]++);
 		// a try's handler address is read by its pad
 		for (k in 0...nblk)
 			if (tryAddr[k] >= 0) uses[tryAddr[k]] += 2;
 		var emitPos = MFunc.ints(n, -1);
 		var user = MFunc.ints(n, -1);
+		var firstAt = MFunc.ints(n, -1);
 		for (x in rpo) {
 			var l = body(x);
 			var at = new Map<Int, Int>();
@@ -392,13 +468,50 @@ class WasmGen {
 			var w = new Vector<Int>(l.length + 1);
 			for (k in 0...l.length)
 				w[k + 1] = w[k] + (isWrite(l[k]) ? 1 : 0);
+			// fold single-use pure definitions (and write-free loads on Jmp edges)
+			// into outgoing Phi moves so loop increments avoid an extra local & copy
+			var termPos = l.length - 1;
+			var isJmp = termPos >= 0 && l[termPos].op == Jmp;
+			for (dst in x.succs) {
+				if (dst.handler) continue;
+				for (i in dst.ins) {
+					if (i.op != Phi) {
+						if (!i.dead) break;
+						continue;
+					}
+					if (i.dead || alias[i.id] != i.id || uses[i.id] == 0) continue;
+					for (pi in 0...dst.preds.length) {
+						if (dst.preds[pi] != x) continue;
+						var v = canon(i.args[pi]);
+						var d = vals[v];
+						if (uses[v] != 1 || d.block != x || remat(d) || folded[v]) continue;
+						var kv = at.get(v);
+						if (kv == null || kv >= termPos) continue;
+						if (noTrapPure(d) || (isJmp && (pure(d) || ((d.op == Load || d.op == TlsLoad) && w[termPos] - w[kv + 1] == 0)))) {
+							folded[v] = true;
+							emitPos[v] = termPos;
+						}
+					}
+				}
+			}
+			inline function isEmitted(ins:MIns):Bool
+				return !folded[ins.id] && !remat(ins) && ins.op != Param
+					&& !(ins.ty != Void && uses[ins.id] == 0 && (pure(ins) || ins.op == Load || ins.op == TlsLoad));
+			function nothingBetween(kv:Int, fa:Int):Bool {
+				for (j in kv + 1...fa)
+					if (isEmitted(l[j])) return false;
+				return true;
+			}
 			var k = l.length;
 			while (k-- > 0) {
 				var i = l[k];
-				var ep = folded[i.id] ? emitPos[user[i.id]] : k;
+				var ep = folded[i.id] ? (user[i.id] >= 0 ? emitPos[user[i.id]] : emitPos[i.id]) : k;
 				emitPos[i.id] = ep;
+				if (!folded[i.id]) firstAt[i.id] = k;
 				if (i.op == Call && i.returnsTwice) continue;
-				operands(i, v -> {
+				var fa = firstAt[i.id];
+				var fv = fa >= 0 ? firstEvalOperand(i) : -1;
+				coperands(i, v -> {
 					var d = vals[v];
 					if (uses[v] != 1 || d.block != x || remat(d) || folded[v]) return;
 					var kv = at.get(v);
@@ -408,6 +521,19 @@ class WasmGen {
 						user[v] = i.id;
 					}
 				});
+				if (fv >= 0) {
+					var d = vals[fv];
+					var kv = at.get(fv);
+					if (kv != null && kv < fa && d.block == x && uses[fv] == 1 && !remat(d)) {
+						if (folded[fv]) {
+							if (user[fv] == i.id && nothingBetween(kv, fa)) firstAt[fv] = kv;
+						} else if (d.op == Call && !d.returnsTwice && nothingBetween(kv, fa)) {
+							folded[fv] = true;
+							user[fv] = i.id;
+							firstAt[fv] = kv;
+						}
+					}
+				}
 			}
 		}
 	}
@@ -416,12 +542,89 @@ class WasmGen {
 	inline function ety(v:Int):MTy
 		return narrow[v] ? I32 : vals[v].ty;
 
+	// a Haxe reference type whose value is always a wasm32 linear-memory
+	// address or 0 (never a NaN-boxed tagged word, opaque native handle or Int64)
+	static function isWasmPtrTy(t:Null<hxmc.ir.Ir.Ty>):Bool
+		return t != null && switch t {
+			case TRef(RObj(_) | REnum(_) | RCtor(_) | RArr(_) | RNativeArr(_) | RClos(_) | RBox(_) | RStr | RAnon | RType): true;
+			case TStruct(_, _): true;
+			case _: false;
+		};
+
+	static inline function isFreeI32(i:MIns):Bool
+		return i.op == Const || i.op == SymAddr || i.op == StackAddr;
+
+	static function isWasmPtrCell(sym:Null<String>):Bool
+		return sym == "rt_sp_limit" || sym == "rt_young_start" || sym == "rt_young_end" || sym == "rt_globals";
+
+	inline function isSmallU32Const(v:Int):Bool {
+		var c = vals[v];
+		return c.op == Const && c.sym == null && c.imm >= 0 && c.imm < 65536 && (c.ty == I32 || c.imm2 == 0);
+	}
+
+	inline function isLowLinearBase(v:Int):Bool {
+		var d = vals[v];
+		return d.op == StackAddr || d.op == SymAddr || (d.op == TlsLoad && d.sym == "rt_sp");
+	}
+
+	// I64 definitions whose high 32 bits are unconditionally zero on wasm32
+	function u32Init(i:MIns):Bool
+		return switch i.op {
+			case Const: i.sym == null && i.imm2 == 0;
+			case SymAddr | StackAddr | ZExt: true;
+			case TlsLoad: isI32Global(i.sym);
+			case Load:
+				(i.size <= 4 && !i.signed)
+				|| i.mem == Opt.MHdr
+				|| (i.b < 0 && i.imm == 0 && vals[i.a].op == SymAddr && isWasmPtrCell(vals[i.a].sym))
+				|| (i.mem != Opt.MFrame && isWasmPtrTy(i.vty));
+			case Add:
+				(isLowLinearBase(i.a) && isSmallU32Const(i.b)) || (isLowLinearBase(i.b) && isSmallU32Const(i.a));
+			case Param: isWasmPtrTy(i.vty);
+			case Call: !i.returnsTwice && isWasmPtrTy(i.vty);
+			case And | Or | Xor | Shr | Copy | Phi | Select: true;
+			case _: false;
+		};
+
 	// which I64 values only ever have their low 32 bits read (their uses'
 	// demands, to a fixpoint: an arithmetic use passes its own on)
 	function narrowing() {
 		var n = vals.length;
-		narrow = vals.mapToVector(i -> i.ty == I64 && !i.dead && narrowDef(i));
+		// proven 32-bit unsigned I64 values (high 32 bits == 0), greatest fixpoint
+		var u32 = vals.mapToVector(i -> i.ty == I64 && !i.dead && u32Init(i));
 		var changed = true;
+		while (changed) {
+			changed = false;
+			for (x in rpo)
+				for (i in x.ins) {
+					if (!u32[i.id]) continue;
+					var ok = switch i.op {
+						case Copy | Shr: u32[i.a];
+						case And: u32[i.a] || u32[i.b];
+						case Or | Xor: u32[i.a] && u32[i.b];
+						case Select: u32[i.b] && u32[i.c];
+						case Phi:
+							var all = true;
+							for (pi in 0...x.preds.length)
+								if (rpoNum[x.preds[pi].id] >= 0 && !u32[i.args[pi]]) {
+									all = false;
+									break;
+								}
+							all;
+						case _: true;
+					};
+					if (!ok) {
+						u32[i.id] = false;
+						changed = true;
+					}
+				}
+		}
+		narrowCmp = new Vector(n);
+		for (x in rpo)
+			for (i in x.ins)
+				if (!i.dead && i.op == Cmp && vals[i.a].ty == I64 && vals[i.b].ty == I64 && u32[i.a] && u32[i.b]) narrowCmp[i.id] = true;
+		narrow = vals.mapToVector(i -> i.ty == I64 && !i.dead && narrowDef(i));
+		changed = true;
 		while (changed) {
 			changed = false;
 			for (x in rpo)
@@ -434,22 +637,96 @@ class WasmGen {
 						}
 					});
 				}
-			// a try's handler address: compared in full by its pad
-			for (k in 0...nblk)
-				if (tryAddr[k] >= 0 && narrow[tryAddr[k]]) {
-					narrow[tryAddr[k]] = false;
-					changed = true;
-				}
 		}
+		// keep a narrowed comparison only if at least one non-remat operand narrowed
+		// (e.g. avoid turning Param == 0 from i64.eqz into i32.wrap_i64; i32.eqz)
+		for (x in rpo)
+			for (i in x.ins) {
+				if (!narrowCmp[i.id]) continue;
+				var a = i.a, b = i.b;
+				var na = narrow[a] && !isFreeI32(vals[a]);
+				var nb = narrow[b] && !isFreeI32(vals[b]);
+				if (!na && !nb && (!narrow[a] || !narrow[b])) {
+					narrowCmp[i.id] = false;
+					if (isFreeI32(vals[a])) narrow[a] = false;
+					if (isFreeI32(vals[b])) narrow[b] = false;
+				}
+			}
 	}
+
+	// eliminate zero-cost identity instructions (Copy, narrowed SExt/ZExt, narrowed Trunc,
+	// and redundant & 0xFF / & 0xFFFF masks on unsigned byte/halfword loads)
+	function elimAliases() {
+		var n = vals.length;
+		alias = new Vector(n);
+		for (v in 0...n)
+			alias[v] = v;
+		for (x in rpo)
+			for (i in x.ins) {
+				if (i.dead || i.op == Phi) continue;
+				if (i.op == And) {
+					var a = alias[i.a], b = alias[i.b];
+					var ca = vals[a], cb = vals[b];
+					var ld:Null<MIns> = null, mc:Null<MIns> = null;
+					if (cb.op == Const && cb.sym == null) {
+						ld = ca;
+						mc = cb;
+					} else if (ca.op == Const && ca.sym == null) {
+						ld = cb;
+						mc = ca;
+					}
+					if (ld != null && ety(i.id) == ety(ld.id)) {
+						if (ety(i.id) == I32 && mc.imm == -1) {
+							alias[i.id] = ld.id;
+							continue;
+						}
+						if (ld.op == Load && !ld.signed) {
+							var mask = ld.size == 1 ? 0xFF : ld.size == 2 ? 0xFFFF : 0;
+							if (mask != 0 && (mc.imm & mask) == mask) {
+								alias[i.id] = ld.id;
+								continue;
+							}
+						}
+					}
+				}
+				var same = switch i.op {
+					case Copy: ety(i.id) == ety(i.a);
+					case SExt | ZExt: narrow[i.id] && ety(i.a) == I32;
+					case Trunc: ety(i.a) == I32;
+					case _: false;
+				};
+				if (same) alias[i.id] = alias[i.a];
+			}
+		for (k in 0...nblk)
+			if (tryAddr[k] >= 0) tryAddr[k] = alias[tryAddr[k]];
+	}
+
+	static function isInlineBuiltin(sym:Null<String>):Bool
+		return sym != null && switch sym {
+			case "memcpy" | "memmove" | "memset" | "floor" | "ceil" | "trunc" | "sqrt" | "fabs" | "rint" | "nearbyint" | "fmin" | "fmax" | "copysign" |
+				"wasm_memory_size" | "wasm_memory_grow" | "wasm_unreachable":
+				true;
+			case _: false;
+		};
+
+	static inline function isUserImport(i:MIns):Bool
+		return i.sym != null && i.cCall && hxmc.ir.CInterop.USER.exists(i.sym);
+
+	static inline function isInlineCall(i:MIns):Bool
+		return i.sym != null && (StringTools.startsWith(i.sym, MirBuild.SPECIAL) || (!isUserImport(i) && isInlineBuiltin(i.sym)));
+
+	inline function dropsVoidInline(i:MIns):Bool
+		return i.op == Call && uses[i.id] == 0 && !isUserImport(i) && (i.sym == "memcpy" || i.sym == "memmove" || i.sym == "memset");
 
 	// whether an I64 definition can be computed as an i32 (calls and
 	// thread-locals wrap once where they are computed)
-	static function narrowDef(i:MIns):Bool
+	function narrowDef(i:MIns):Bool
 		return switch i.op {
-			case Load | Const | SymAddr | TlsLoad | Add | Sub | Mul | And | Or | Xor | Neg | Not | Copy | Phi | Select: true;
+			case Load | Const | SymAddr | StackAddr | TlsLoad | Add | Sub | Mul | And | Or | Xor | Neg | Not | Copy | Phi | Select: true;
 			case SExt | ZExt: true;
-			case Shl: false; // (with a constant amount below 32: see demands)
+			case Shl:
+				var c = vals[i.b];
+				c.op == Const && c.sym == null && c.imm >= 0 && c.imm < 32 && (c.ty == I32 || c.imm2 == 0);
 			case Call: !i.returnsTwice;
 			case _: false;
 		};
@@ -465,9 +742,15 @@ class WasmGen {
 				fn(u.a, true);
 				if (u.b >= 0) fn(u.b, true);
 				fn(u.c, u.size <= 4);
+			case TlsStore:
+				fn(u.a, isI32Global(u.sym));
 			case Trunc:
 				fn(u.a, true);
-			case Add | Sub | Mul | And | Or | Xor:
+			case Cmp:
+				var nc = narrowCmp[u.id];
+				fn(u.a, nc);
+				fn(u.b, nc);
+			case Add | Sub | Mul | And | Or | Xor | Shl:
 				fn(u.a, nu);
 				fn(u.b, nu);
 			case Neg | Not | Copy:
@@ -485,10 +768,25 @@ class WasmGen {
 				if (u.a >= 0) fn(u.a, f.ret == I32);
 			case Call:
 				if (!u.returnsTwice) {
-					if (u.sym == null) fn(u.a, true);
-					var tys = u.argTys;
-					for (k in 0...u.args.length)
-						fn(u.args[k], tys[k] == I32);
+					if (u.sym != null && StringTools.startsWith(u.sym, MirBuild.SPECIAL)) {
+						var nm = u.sym.substr(MirBuild.SPECIAL.length);
+						var isAtom = StringTools.startsWith(nm, "atomic_");
+						for (k in 0...u.args.length)
+							fn(u.args[k], (isAtom && k == 0) || u.argTys[k] == I32);
+					} else if (isUserImport(u)) {
+						var imp = hxmc.CAbi.wasmSig(hxmc.ir.CInterop.SIGS.get(u.sym));
+						for (k in 0...u.args.length)
+							fn(u.args[k], imp.args[k] == CPtr || u.argTys[k] == I32);
+					} else if (u.sym == "memcpy" || u.sym == "memmove" || u.sym == "memset") {
+						fn(u.args[0], uses[u.id] == 0 || nu);
+						fn(u.args[1], true);
+						fn(u.args[2], true);
+					} else {
+						if (u.sym == null) fn(u.a, true);
+						var tys = u.argTys;
+						for (k in 0...u.args.length)
+							fn(u.args[k], tys[k] == I32);
+					}
 				}
 			case _:
 				operands(u, v -> fn(v, false));
@@ -497,17 +795,60 @@ class WasmGen {
 
 	function frame() {
 		if (f.slots.length == 0) return;
+		var usedSlot = new Vector<Bool>(f.slots.length);
+		var any = false;
+		for (x in rpo)
+			for (i in x.ins)
+				if (!i.dead && i.op == StackAddr && uses[i.id] > 0) {
+					usedSlot[i.imm] = true;
+					any = true;
+				}
+		if (!any) return;
 		var off = 0;
 		slotOff = new Vector(f.slots.length);
 		for (k in 0...f.slots.length) {
+			if (!usedSlot[k]) continue;
 			var s = f.slots[k];
 			var al = s.align < 8 ? 8 : s.align;
 			off = (off + al - 1) & ~(al - 1);
 			slotOff[k] = off;
 			off += s.size;
 		}
+		if (off == 0) return;
 		frameSize = (off + 15) & ~15;
-		fp = newLocal(Enc.I64);
+		fp = newLocal(Enc.I32);
+		needsSpSave = hasHandlers;
+		if (!needsSpSave)
+			for (x in rpo) {
+				for (i in x.ins) {
+					if (i.dead) continue;
+					if ((i.op == Call && !i.returnsTwice && !isInlineCall(i))
+						|| ((i.op == TlsLoad || i.op == TlsStore) && i.sym == SP)) {
+						needsSpSave = true;
+						break;
+					}
+				}
+				if (needsSpSave) break;
+			}
+	}
+
+	function findTailCalls() {
+		tailCall = new Vector(nblk);
+		isTailCallee = new Vector(vals.length);
+		if (legacyEh || fp >= 0) return;
+		for (x in rpo) {
+			if (inTryBlk[x.id]) continue;
+			var t = x.term();
+			if (t == null || t.op != Ret) continue;
+			var c:Null<MIns> = null;
+			for (i in x.ins)
+				if (!i.dead && i.op != Phi && alias[i.id] == i.id && i != t) c = i;
+			if (c == null || c.op != Call || c.returnsTwice || isInlineCall(c) || isUserImport(c)) continue;
+			var ok = f.ret == Void ? (t.a < 0 && c.ty == Void) : (canon(t.a) == c.id && c.ty == f.ret && uses[c.id] == 1 && !narrow[c.id]);
+			if (!ok) continue;
+			tailCall[x.id] = c;
+			isTailCallee[c.id] = true;
+		}
 	}
 
 	function newLocal(t:Int):Int {
@@ -516,7 +857,7 @@ class WasmGen {
 	}
 
 	function needsLocal(i:MIns):Bool
-		return !i.dead && i.ty != Void && i.op != Param && !remat(i) && !folded[i.id] && uses[i.id] > 0;
+		return !i.dead && alias[i.id] == i.id && i.ty != Void && i.op != Param && !remat(i) && !folded[i.id] && !isTailCallee[i.id] && uses[i.id] > 0;
 
 	// a set of n bits per block
 	static function sets(nblk:Int, n:Int):Vector<Bits> {
@@ -540,6 +881,8 @@ class WasmGen {
 				ids.push(v);
 			}
 		var n = ids.length;
+		// phi-copy affinity: an operand of a phi prefers that phi's local
+		var phiHint = MFunc.ints(vals.length, -1);
 		// liveness of the values that get locals (phi operands: live out of the predecessor)
 		var liveIn = sets(nblk, n);
 		var liveOut = sets(nblk, n);
@@ -549,14 +892,19 @@ class WasmGen {
 		for (x in rpo) {
 			var g = gen[x.id], kl = kill[x.id];
 			for (i in x.ins) {
-				if (i.dead) continue;
+				if (i.dead || alias[i.id] != i.id) continue;
 				if (i.op == Phi) {
 					if (want[i.id]) kl.set(wid[i.id]);
 					for (pi in 0...x.preds.length) {
 						var p = x.preds[pi];
 						if (rpoNum[p.id] < 0) continue;
-						var v = i.args[pi];
-						if (want[v]) phiUse[p.id].set(wid[v]);
+						var v = canon(i.args[pi]);
+						if (folded[v])
+							useTree(vals[v], u -> if (want[u]) phiUse[p.id].set(wid[u]));
+						else if (want[v]) {
+							phiUse[p.id].set(wid[v]);
+							if (want[i.id] && phiHint[v] < 0) phiHint[v] = i.id;
+						}
 					}
 					continue;
 				}
@@ -596,7 +944,11 @@ class WasmGen {
 				var h = new Bits(n);
 				h.union(liveIn[hb.id]);
 				for (i in hb.ins)
-					if (!i.dead && i.op == Phi && want[i.args[0]]) h.set(wid[i.args[0]]);
+					if (!i.dead && i.op == Phi) {
+						var v = canon(i.args[0]);
+						if (folded[v]) useTree(vals[v], u -> if (want[u]) h.set(wid[u]))
+						else if (want[v]) h.set(wid[v]);
+					}
 				if (want[tryAddr[x.id]]) h.set(wid[tryAddr[x.id]]);
 				var stack = [x];
 				while (stack.length > 0) {
@@ -610,9 +962,13 @@ class WasmGen {
 		// colors: per wasm type, the locals of that type and whether each is taken
 		var pools = new Map<Int, Array<Int>>();
 		var taken = new Map<Int, Bool>();
-		function take(t:Int):Int {
+		function take(t:Int, prefer = -1):Int {
 			var p = pools.get(t);
 			if (p == null) pools.set(t, p = []);
+			if (prefer >= nparams && !taken.exists(prefer) && localTys[prefer - nparams] == t) {
+				taken.set(prefer, true);
+				return prefer;
+			}
 			for (l in p)
 				if (!taken.exists(l)) {
 					taken.set(l, true);
@@ -638,7 +994,7 @@ class WasmGen {
 				}
 			}
 			// the last use of each value in the block (by statement index)
-			var l = [for (i in x.ins) if (!i.dead) i];
+			var l = [for (i in x.ins) if (!i.dead && alias[i.id] == i.id) i];
 			var last = new Map<Int, Int>();
 			for (k in 0...l.length)
 				if (l[k].op != Phi && !folded[l[k].id] && !remat(l[k])) useTree(l[k], v -> if (want[v]) last.set(v, k));
@@ -649,7 +1005,18 @@ class WasmGen {
 				if (i.op != Phi)
 					useTree(i, v -> if (want[v] && last.get(v) == k && !out.get(wid[v]) && local[v] >= 0) taken.remove(local[v]));
 				if (want[i.id]) {
-					local[i.id] = take(tyCode(ety(i.id)));
+					var pref = -1;
+					if (i.op == Phi) {
+						for (a in i.args) {
+							var v = canon(a);
+							if (local[v] >= 0) {
+								pref = local[v];
+								break;
+							}
+						}
+					} else if (phiHint[i.id] >= 0 && local[phiHint[i.id]] >= 0)
+						pref = local[phiHint[i.id]];
+					local[i.id] = take(tyCode(ety(i.id)), pref);
 					// a value never used afterwards frees its local at once
 					if (!out.get(wid[i.id]) && !last.exists(i.id) && i.op != Phi) taken.remove(local[i.id]);
 				}
@@ -661,6 +1028,24 @@ class WasmGen {
 				taken.set(s, true);
 		}
 		walk(f.entry);
+		// group locals by wasm type to minimize local declaration runs and keep i32 indices low
+		if (localTys.length > 1) {
+			var order = [Enc.I32, Enc.I64, Enc.F64, Enc.V128];
+			var remap = new Vector<Int>(localTys.length);
+			var newTys:Array<Int> = [];
+			for (t in order)
+				for (i in 0...localTys.length)
+					if (localTys[i] == t) {
+						remap[i] = nparams + newTys.length;
+						newTys.push(t);
+					}
+			if (newTys.length == localTys.length) {
+				localTys = newTys;
+				if (fp >= nparams) fp = remap[fp - nparams];
+				for (v in 0...local.length)
+					if (local[v] >= nparams) local[v] = remap[local[v] - nparams];
+			}
+		}
 	}
 
 	static inline function bitIndex(b:Int):Int {
@@ -676,7 +1061,7 @@ class WasmGen {
 	// those of the operands computed in place
 	function useTree(i:MIns, fn:Int->Void) {
 		if (i.op == Call && i.returnsTwice) return;
-		operands(i, v -> {
+		coperands(i, v -> {
 			if (folded[v]) useTree(vals[v], fn) else fn(v);
 		});
 	}
@@ -695,7 +1080,7 @@ class WasmGen {
 		Enc.uleb(b, depth(c));
 	}
 
-	function doTree(x:MBlock) {
+	function doTree(x:MBlock, fall:Null<MBlock>) {
 		var tryHere = tryAddr[x.id] >= 0;
 		if (tryHere && legacyEh) {
 			op(Op.Try);
@@ -718,12 +1103,12 @@ class WasmGen {
 			op(Op.Loop);
 			b.u8(Enc.VOID);
 			ctx.push(CLoop(x.id));
-			nodeWithin(x, ys, 0);
+			nodeWithin(x, ys, 0, null);
 			ctx.pop();
 			op(Op.End);
 			op(Op.Unreachable);
 		} else
-			nodeWithin(x, ys, 0);
+			nodeWithin(x, ys, 0, tryHere ? null : fall);
 		if (tryHere && legacyEh) {
 			// the pad is the catch_all (in the try's label, which rethrow
 			// names); the body never falls through to it (as with try_table)
@@ -734,8 +1119,8 @@ class WasmGen {
 				global(Op.GlobalSet, SP);
 			}
 			global(Op.GlobalGet, HANDLER);
-			value(tryAddr[x.id]);
-			op(Op.I64Ne);
+			valueAs(tryAddr[x.id], I32);
+			op(Op.I32Ne);
 			op(Op.If);
 			b.u8(Enc.VOID);
 			op(Op.Rethrow);
@@ -764,8 +1149,8 @@ class WasmGen {
 				global(Op.GlobalSet, SP);
 			}
 			global(Op.GlobalGet, HANDLER);
-			value(tryAddr[x.id]);
-			op(Op.I64Ne);
+			valueAs(tryAddr[x.id], I32);
+			op(Op.I32Ne);
 			op(Op.If);
 			b.u8(Enc.VOID);
 			global(Op.GlobalGet, EXNREF);
@@ -778,18 +1163,18 @@ class WasmGen {
 		}
 	}
 
-	function nodeWithin(x:MBlock, ys:Array<MBlock>, k:Int) {
+	function nodeWithin(x:MBlock, ys:Array<MBlock>, k:Int, fall:Null<MBlock>) {
 		if (k == ys.length) {
-			block(x);
+			block(x, fall);
 			return;
 		}
 		op(Op.Block);
 		b.u8(Enc.VOID);
 		ctx.push(CBlock(ys[k].id));
-		nodeWithin(x, ys, k + 1);
+		nodeWithin(x, ys, k + 1, ys[k]);
 		ctx.pop();
 		op(Op.End);
-		doTree(ys[k]);
+		doTree(ys[k], k == 0 ? fall : ys[k - 1]);
 	}
 
 	function isLabel(src:MBlock, dst:MBlock):Bool
@@ -798,9 +1183,33 @@ class WasmGen {
 	function labelOf(src:MBlock, dst:MBlock):Ctx
 		return rpoNum[dst.id] <= rpoNum[src.id] ? CLoop(dst.id) : CBlock(dst.id);
 
-	function doBranch(src:MBlock, dst:MBlock) {
+	// a branch target reachable by a single br_if (direct label, or an empty
+	// jump-only child block with no dominated children and no edge phis)
+	function directLabel(src:MBlock, dst:MBlock):Null<Ctx> {
+		if (edgePhis(src, dst).length > 0) return null;
+		if (isLabel(src, dst)) return labelOf(src, dst);
+		if (isLoop[dst.id] || tryAddr[dst.id] >= 0 || kids[dst.id].length > 0) return null;
+		var jmp:Null<MIns> = null;
+		for (i in dst.ins) {
+			if (i.dead || i.op == Phi) continue;
+			if (i.op == Jmp) {
+				jmp = i;
+				break;
+			}
+			return null;
+		}
+		if (jmp == null) return null;
+		var dst2 = jmp.targets[0];
+		if (edgePhis(dst, dst2).length > 0 || !isLabel(dst, dst2)) return null;
+		return labelOf(dst, dst2);
+	}
+
+	function doBranch(src:MBlock, dst:MBlock, fall:Null<MBlock>) {
 		moves(src, dst);
-		if (isLabel(src, dst)) br(labelOf(src, dst)) else doTree(dst);
+		if (isLabel(src, dst)) {
+			if (dst != fall || rpoNum[dst.id] <= rpoNum[src.id]) br(labelOf(src, dst));
+		} else
+			doTree(dst, fall);
 	}
 
 	// the phis of dst that get values on the edge from src
@@ -813,7 +1222,7 @@ class WasmGen {
 				continue;
 			}
 			if (i.dead || local[i.id] < 0) continue;
-			var v = i.args[pi];
+			var v = canon(i.args[pi]);
 			if (local[v] == local[i.id] && local[v] >= 0) continue;
 			out.push({phi: i, v: v});
 		}
@@ -830,41 +1239,44 @@ class WasmGen {
 	}
 
 	// the block's instructions and its terminator
-	function block(x:MBlock) {
+	function block(x:MBlock, fall:Null<MBlock>) {
 		for (i in x.ins) {
-			if (i.dead || i.op == Phi) continue;
+			if (i.dead || i.op == Phi || alias[i.id] != i.id) continue;
 			if (i.isTerm()) {
-				term(x, i);
+				term(x, i, fall);
 				return;
 			}
 			// (a parameter: read from its local where it is used, value)
-			if (folded[i.id] || remat(i) || i.op == Param) continue;
+			if (folded[i.id] || remat(i) || i.op == Param || isTailCallee[i.id]) continue;
 			if (i.ty != Void && uses[i.id] == 0 && (pure(i) || i.op == Load || i.op == TlsLoad)) continue;
 			ins(i);
-			if (i.ty != Void) {
-				if (local[i.id] >= 0)
-					localSet(local[i.id]);
-				else
-					op(Op.Drop);
+			if (i.ty != Void && !dropsVoidInline(i)) {
+				if (local[i.id] >= 0) localSet(local[i.id]) else op(Op.Drop);
 			}
 		}
 		throw new Unsupported("wasm: a block without a terminator");
 	}
 
-	function term(x:MBlock, t:MIns) {
+	function term(x:MBlock, t:MIns, fall:Null<MBlock>) {
 		switch t.op {
 			case Jmp:
-				doBranch(x, t.targets[0]);
+				doBranch(x, t.targets[0], fall);
 			case Unreachable:
 				op(Op.Unreachable);
+				retAt = b.len;
 			case Ret:
+				if (tailCall[x.id] != null) {
+					call(tailCall[x.id], true);
+					retAt = b.len;
+					return;
+				}
 				if (t.a >= 0) valueAs(t.a, f.ret);
-				if (fp >= 0) {
+				if (fp >= 0 && needsSpSave) {
 					op(Op.LocalGet);
 					Enc.uleb(b, fp);
-					op(Op.I64Const);
+					op(Op.I32Const);
 					Enc.sleb(b, frameSize);
-					op(Op.I64Add);
+					op(Op.I32Add);
 					global(Op.GlobalSet, SP);
 				}
 				op(Op.Return);
@@ -873,47 +1285,51 @@ class WasmGen {
 				var tt = t.targets[0], ff = t.targets[1];
 				if (tt.handler || ff.handler) {
 					// (setjmp returned 0: the try body)
-					doBranch(x, tt.handler ? ff : tt);
+					doBranch(x, tt.handler ? ff : tt, fall);
 					return;
 				}
 				if (tt == ff) {
-					doBranch(x, tt);
+					doBranch(x, tt, fall);
 					return;
 				}
-				cond(t.a);
-				if (edgePhis(x, tt).length == 0 && isLabel(x, tt)) {
+				var tlbl = directLabel(x, tt);
+				var flbl = directLabel(x, ff);
+				if (tlbl != null && flbl != null && tt == fall && rpoNum[tt.id] > rpoNum[x.id]) tlbl = null;
+				if (tlbl != null) {
+					emitCond(t.a, false);
 					op(Op.BrIf);
-					Enc.uleb(b, depth(labelOf(x, tt)));
-					doBranch(x, ff);
-				} else if (edgePhis(x, ff).length == 0 && isLabel(x, ff)) {
-					op(Op.I32Eqz);
+					Enc.uleb(b, depth(tlbl));
+					doBranch(x, ff, fall);
+				} else if (flbl != null) {
+					emitCond(t.a, true);
 					op(Op.BrIf);
-					Enc.uleb(b, depth(labelOf(x, ff)));
-					doBranch(x, tt);
+					Enc.uleb(b, depth(flbl));
+					doBranch(x, tt, fall);
 				} else {
+					emitCond(t.a, false);
 					op(Op.If);
 					b.u8(Enc.VOID);
 					ctx.push(CIf);
-					doBranch(x, tt);
+					doBranch(x, tt, null);
 					ctx.pop();
 					op(Op.End);
-					doBranch(x, ff);
+					doBranch(x, ff, fall);
 				}
 			case Switch:
-				switchTerm(x, t);
+				switchTerm(x, t, fall);
 			case _:
 				throw new Unsupported("wasm: terminator " + MFunc.opName(t.op));
 		}
 	}
 
-	function switchTerm(x:MBlock, t:MIns) {
+	function switchTerm(x:MBlock, t:MIns, fall:Null<MBlock>) {
 		var def = t.targets[t.targets.length - 1];
 		var dist:Array<MBlock> = [];
 		for (d in t.targets)
 			if (dist.indexOf(d) < 0) dist.push(d);
 		var cases = t.cases;
 		if (cases.length == 0) {
-			doBranch(x, def);
+			doBranch(x, def, fall);
 			return;
 		}
 		var lo = cases[0], hi = cases[0];
@@ -962,10 +1378,10 @@ class WasmGen {
 			op(Op.Br);
 			Enc.uleb(b, labelIdx(def));
 		}
-		for (d in dist) {
+		for (di in 0...dist.length) {
 			ctx.pop();
 			op(Op.End);
-			doBranch(x, d);
+			doBranch(x, dist[di], di == dist.length - 1 ? fall : null);
 		}
 	}
 
@@ -988,6 +1404,7 @@ class WasmGen {
 	}
 
 	function value(v:Int) {
+		v = canon(v);
 		var i = vals[v];
 		if (i.op == Param) {
 			op(Op.LocalGet);
@@ -1002,10 +1419,92 @@ class WasmGen {
 		ins(i);
 	}
 
-	// v != 0 as an i32
-	function cond(v:Int) {
+	inline function isZeroConst(v:Int):Bool {
+		v = canon(v);
+		var c = vals[v];
+		return c.op == Const && c.sym == null && c.imm == 0 && (ety(v) == I32 || c.imm2 == 0);
+	}
+
+	static function invertCond(c:Cond, isFloat:Bool):Null<Cond> {
+		if (isFloat)
+			return switch c {
+				case FEq | CEq: FNe;
+				case FNe | CNe: FEq;
+				case _: null; // ordered float comparisons must not invert across NaN
+			};
+		return switch c {
+			case CEq: CNe;
+			case CNe: CEq;
+			case CLt: CGe;
+			case CLe: CGt;
+			case CGt: CLe;
+			case CGe: CLt;
+			case CULt: CUGe;
+			case CULe: CUGt;
+			case CUGt: CULe;
+			case CUGe: CULt;
+			case _: null;
+		};
+	}
+
+	function emitCmp(i:MIns, invert:Bool, forCond:Bool) {
+		var a = canon(i.a), b = canon(i.b);
+		var c:Cond = i.imm;
+		var ct:MTy;
+		if (narrowCmp[i.id]) {
+			// both operands are proven in [0, 2^32 - 1]: signed 64-bit order == unsigned 32-bit order
+			ct = I32;
+			c = switch c {
+				case CLt: CULt;
+				case CLe: CULe;
+				case CGt: CUGt;
+				case CGe: CUGe;
+				case _: c;
+			};
+		} else {
+			var ta = ety(a), tb = ety(b);
+			ct = ta == F64 ? F64 : (ta == I64 || tb == I64) ? I64 : I32;
+		}
+		var postEqz = false;
+		if (invert) {
+			var inv = invertCond(c, ct == F64);
+			if (inv != null) c = inv else postEqz = true;
+		}
+		if (ct != F64 && (c == CEq || c == CNe)) {
+			var other = isZeroConst(b) ? a : isZeroConst(a) ? b : -1;
+			if (other >= 0) {
+				if (c == CEq) {
+					valueAs(other, ct);
+					op(ct == I64 ? Op.I64Eqz : Op.I32Eqz);
+					return;
+				}
+				if (forCond && ct == I32) {
+					valueAs(other, I32);
+					return;
+				}
+				valueAs(other, ct);
+				op(ct == I64 ? Op.I64Eqz : Op.I32Eqz);
+				op(Op.I32Eqz);
+				return;
+			}
+		}
+		valueAs(a, ct);
+		valueAs(b, ct);
+		op(cmpOp(c, ct));
+		if (postEqz) op(Op.I32Eqz);
+	}
+
+	// v != 0 (or v == 0 when invert) as an i32
+	function emitCond(v:Int, invert:Bool) {
+		v = canon(v);
+		if (folded[v] && vals[v].op == Cmp) {
+			emitCmp(vals[v], invert, true);
+			return;
+		}
 		value(v);
-		if (ety(v) == I64) {
+		if (invert)
+			op(ety(v) == I64 ? Op.I64Eqz : Op.I32Eqz);
+		else if (ety(v) == I64) {
 			op(Op.I64Eqz);
 			op(Op.I32Eqz);
 		}
@@ -1013,9 +1512,10 @@ class WasmGen {
 
 	// v converted to t
 	function valueAs(v:Int, t:MTy) {
+		v = canon(v);
 		var i = vals[v];
 		// (a constant or address recomputed at a use that reads 32 bits: an i32 there)
-		if (t == I32 && i.ty == I64 && !narrow[v] && (i.op == Const || i.op == SymAddr)) {
+		if (t == I32 && i.ty == I64 && !narrow[v] && (i.op == Const || i.op == SymAddr || i.op == StackAddr)) {
 			narrow[v] = true;
 			ins(i);
 			narrow[v] = false;
@@ -1035,7 +1535,25 @@ class WasmGen {
 
 	// a 32-bit address on the stack; returns the memarg offset
 	function addr(base:Int, index:Int, scale:Int, disp:Int):Int {
-		valueAs(base, I32);
+		base = canon(base);
+		var bi = vals[base];
+		if (bi.op == StackAddr) {
+			var off = slotOff[bi.imm];
+			if (disp + off >= 0) {
+				disp += off;
+				op(Op.LocalGet);
+				Enc.uleb(b, fp);
+			} else
+				valueAs(base, I32);
+		} else if (bi.op == SymAddr && index < 0 && disp != 0) {
+			op(Op.I32Const);
+			relocs.push({off: b.len, kind: RWasmAddr32, sym: bi.sym, addend: bi.imm + disp});
+			for (_ in 0...4)
+				b.u8(0x80);
+			b.u8(0);
+			return 0;
+		} else
+			valueAs(base, I32);
 		if (index >= 0) {
 			valueAs(index, I32);
 			if (scale != 1) {
@@ -1106,29 +1624,50 @@ class WasmGen {
 				conv(I64, t);
 			case TlsLoad:
 				global(Op.GlobalGet, i.sym);
-				conv(I64, t);
+				if (isI32Global(i.sym)) {
+					if (t == I64) op(Op.I64ExtendI32U);
+				} else
+					conv(I64, t);
 			case TlsStore:
-				valueAs(i.a, I64);
+				valueAs(i.a, isI32Global(i.sym) ? I32 : I64);
 				global(Op.GlobalSet, i.sym);
 			case StackAddr:
 				op(Op.LocalGet);
 				Enc.uleb(b, fp);
 				var off = slotOff[i.imm];
 				if (off != 0) {
-					op(Op.I64Const);
+					op(Op.I32Const);
 					Enc.sleb(b, off);
-					op(Op.I64Add);
+					op(Op.I32Add);
 				}
+				if (t == I64) op(Op.I64ExtendI32U);
 			case Copy:
 				valueAs(i.a, t);
-			case Add | Sub | Mul | And | Or | Xor | Shl | Sar | Shr | Div | Rem | UDiv | URem | Rotr:
+			case Mul:
+				var rb = vals[canon(i.b)];
+				var k = rb.op == Const && rb.sym == null && (t == I32 || rb.imm2 == 0) ? rb.imm : 0;
+				if (k > 0 && (k & (k - 1)) == 0) {
+					valueAs(i.a, t);
+					if (k > 1) {
+						var sh = bitIndex(k);
+						if (t == I64) i64const(sh, 0) else {
+							op(Op.I32Const);
+							Enc.sleb(b, sh);
+						}
+						op(t == I64 ? Op.I64Shl : Op.I32Shl);
+					}
+				} else {
+					valueAs(i.a, t);
+					valueAs(i.b, t);
+					op(t == I64 ? Op.I64Mul : Op.I32Mul);
+				}
+			case Add | Sub | And | Or | Xor | Shl | Sar | Shr | Div | Rem | UDiv | URem | Rotr:
 				valueAs(i.a, t);
 				valueAs(i.b, t);
 				var w = t == I64;
 				op(switch i.op {
 					case Add: w ? Op.I64Add : Op.I32Add;
 					case Sub: w ? Op.I64Sub : Op.I32Sub;
-					case Mul: w ? Op.I64Mul : Op.I32Mul;
 					case And: w ? Op.I64And : Op.I32And;
 					case Or: w ? Op.I64Or : Op.I32Or;
 					case Xor: w ? Op.I64Xor : Op.I32Xor;
@@ -1163,24 +1702,20 @@ class WasmGen {
 				value(i.a);
 				op(i.op == FNeg ? Op.F64Neg : i.op == FSqrt ? Op.F64Sqrt : Op.F64Abs);
 			case Cmp:
-				var ta = vals[i.a].ty, tb = vals[i.b].ty;
-				var ct = ta == F64 ? F64 : (ta == I64 || tb == I64) ? I64 : I32;
-				valueAs(i.a, ct);
-				valueAs(i.b, ct);
-				op(cmpOp(i.imm, ct));
+				emitCmp(i, false, false);
 			case SExt | ZExt if (t == I32):
 				valueAs(i.a, I32);
 			case SExt:
 				value(i.a);
-				if (ety(i.a) == I32) op(Op.I64ExtendI32S);
+				if (ety(canon(i.a)) == I32) op(Op.I64ExtendI32S);
 			case ZExt:
 				value(i.a);
-				if (ety(i.a) == I32) op(Op.I64ExtendI32U);
+				if (ety(canon(i.a)) == I32) op(Op.I64ExtendI32U);
 			case Trunc:
 				valueAs(i.a, I32);
 			case I2F:
 				value(i.a);
-				op(vals[i.a].ty == I64 ? Op.F64ConvertI64S : Op.F64ConvertI32S);
+				op(ety(canon(i.a)) == I64 ? Op.F64ConvertI64S : Op.F64ConvertI32S);
 			case F2I:
 				value(i.a);
 				op(Op.Prefix);
@@ -1194,13 +1729,13 @@ class WasmGen {
 			case Select:
 				valueAs(i.b, t);
 				valueAs(i.c, t);
-				cond(i.a);
+				emitCond(i.a, false);
 				op(Op.Select);
 			case Load if (i.ty == V128):
 				var off = addr(i.a, i.b, i.imm2, i.imm);
 				simdOp(i.size == 16 ? 0x00 : i.size == 8 ? 0x5d : 0x5c);
 				memarg(log2(i.size == 16 ? 8 : i.size), off);
-			case Store if (vals[i.c].ty == V128):
+			case Store if (vals[canon(i.c)].ty == V128):
 				var off = addr(i.a, i.b, i.imm2, i.imm);
 				value(i.c);
 				simdOp(i.size == 16 ? 0x0b : i.size == 8 ? 0x5b : 0x5a);
@@ -1223,25 +1758,33 @@ class WasmGen {
 				memarg(log2(t == I32 && sz == 8 ? 4 : sz), off);
 			case Store:
 				var off = addr(i.a, i.b, i.imm2, i.imm);
-				var vt = vals[i.c].ty;
+				var c = canon(i.c);
 				var sz = i.size;
+				// elide redundant low-byte/halfword mask before a narrow store
+				if (sz <= 2 && folded[c] && vals[c].op == And) {
+					var cv = vals[c];
+					var mask = sz == 1 ? 0xFF : 0xFFFF;
+					var mb = vals[canon(cv.b)];
+					if (mb.op == Const && mb.sym == null && (mb.imm & mask) == mask) c = canon(cv.a);
+				}
+				var vt = ety(c);
 				if (vt == F64) {
-					value(i.c);
+					value(c);
 					op(Op.F64Store);
 				} else if (sz == 8) {
-					valueAs(i.c, I64);
+					valueAs(c, I64);
 					op(Op.I64Store);
-				} else if (vt == I64 && !narrow[i.c]) {
-					value(i.c);
+				} else if (vt == I64) {
+					value(c);
 					op(sz == 4 ? Op.I64Store32 : sz == 2 ? Op.I64Store16 : Op.I64Store8);
 				} else {
-					value(i.c);
+					value(c);
 					op(sz == 4 ? Op.I32Store : sz == 2 ? Op.I32Store16 : Op.I32Store8);
 				}
 				memarg(log2(sz), off);
 			case Call:
-				call(i);
-				if (t == I32 && i.ty == I64) op(Op.I32WrapI64);
+				var handled = call(i, false);
+				if (!handled && t == I32 && i.ty == I64) op(Op.I32WrapI64);
 			case _:
 				throw new Unsupported("wasm: " + MFunc.opName(i.op));
 		}
@@ -1339,16 +1882,16 @@ class WasmGen {
 		};
 	}
 
-	function call(i:MIns) {
+	function call(i:MIns, tail = false):Bool {
 		if (i.returnsTwice) {
 			// setjmp: the first return (the second is the pad's branch)
 			op(Op.I32Const);
 			b.u8(0);
-			return;
+			return false;
 		}
 		if (i.sym != null && StringTools.startsWith(i.sym, MirBuild.SPECIAL)) {
 			special(i, i.sym.substr(MirBuild.SPECIAL.length));
-			return;
+			return false;
 		}
 		// (a C call, MirBuild.cCall; a program's extern the runtime implements
 		// in Haxe, as __errno_location, is a call of that function: Lower.bindHosts)
@@ -1360,8 +1903,7 @@ class WasmGen {
 			for (k in 0...i.args.length)
 				switch imp.args[k] {
 					case CPtr:
-						valueAs(i.args[k], I64);
-						op(Op.I32WrapI64);
+						valueAs(i.args[k], I32);
 					case CF32:
 						valueAs(i.args[k], F64);
 						op(Op.F32DemoteF64);
@@ -1371,11 +1913,96 @@ class WasmGen {
 			relocs.push({off: b.len, kind: RWasmFunc, sym: i.sym, addend: 0});
 			Enc.uleb5(b, 0);
 			switch imp.ret {
-				case CPtr: op(Op.I64ExtendI32U);
+				case CPtr:
+					if (ety(i.id) == I32) return true;
+					op(Op.I64ExtendI32U);
 				case CF32: op(Op.F64PromoteF32);
 				case _:
 			}
-			return;
+			return false;
+		}
+		if (!tail && isInlineBuiltin(i.sym)) {
+			switch i.sym {
+				case "memcpy" | "memmove":
+					if (uses[i.id] == 0) {
+						valueAs(i.args[0], I32);
+						valueAs(i.args[1], I32);
+						valueAs(i.args[2], I32);
+						op(Op.Prefix);
+						Enc.uleb(b, 10);
+						b.u8(0);
+						b.u8(0);
+					} else {
+						var rt = ety(i.id);
+						var d = scratchLocal(rt == I32 ? Enc.I32 : Enc.I64);
+						valueAs(i.args[0], rt);
+						op(Op.LocalTee);
+						Enc.uleb(b, d);
+						if (rt == I64) op(Op.I32WrapI64);
+						valueAs(i.args[1], I32);
+						valueAs(i.args[2], I32);
+						op(Op.Prefix);
+						Enc.uleb(b, 10);
+						b.u8(0);
+						b.u8(0);
+						op(Op.LocalGet);
+						Enc.uleb(b, d);
+					}
+					return true;
+				case "memset":
+					if (uses[i.id] == 0) {
+						valueAs(i.args[0], I32);
+						valueAs(i.args[1], I32);
+						valueAs(i.args[2], I32);
+						op(Op.Prefix);
+						Enc.uleb(b, 11);
+						b.u8(0);
+					} else {
+						var rt = ety(i.id);
+						var d = scratchLocal(rt == I32 ? Enc.I32 : Enc.I64);
+						valueAs(i.args[0], rt);
+						op(Op.LocalTee);
+						Enc.uleb(b, d);
+						if (rt == I64) op(Op.I32WrapI64);
+						valueAs(i.args[1], I32);
+						valueAs(i.args[2], I32);
+						op(Op.Prefix);
+						Enc.uleb(b, 11);
+						b.u8(0);
+						op(Op.LocalGet);
+						Enc.uleb(b, d);
+					}
+					return true;
+				case "floor" | "ceil" | "trunc" | "sqrt" | "fabs" | "rint" | "nearbyint":
+					value(i.args[0]);
+					op(switch i.sym {
+						case "floor": Op.F64Floor;
+						case "ceil": Op.F64Ceil;
+						case "trunc": Op.F64Trunc;
+						case "sqrt": Op.F64Sqrt;
+						case "fabs": Op.F64Abs;
+						case _: Op.F64Nearest;
+					});
+					return true;
+				case "fmin" | "fmax" | "copysign":
+					value(i.args[0]);
+					value(i.args[1]);
+					op(i.sym == "fmin" ? Op.F64Min : i.sym == "fmax" ? Op.F64Max : Op.F64Copysign);
+					return true;
+				case "wasm_memory_size":
+					op(Op.MemorySize);
+					b.u8(0);
+					return true;
+				case "wasm_memory_grow":
+					valueAs(i.args[0], I32);
+					op(Op.MemoryGrow);
+					b.u8(0);
+					return true;
+				case "wasm_unreachable":
+					op(Op.Unreachable);
+					return true;
+				case _:
+			}
 		}
 		var tys = i.argTys;
 		for (k in 0...i.args.length)
@@ -1391,16 +2018,17 @@ class WasmGen {
 			} else
 				valueAs(i.args[k], tys[k]);
 		if (i.sym != null) {
-			op(Op.Call);
+			op(tail ? Op.ReturnCall : Op.Call);
 			relocs.push({off: b.len, kind: RWasmFunc, sym: i.sym, addend: 0});
 			Enc.uleb5(b, 0);
 		} else {
 			valueAs(i.a, I32);
-			op(Op.CallIndirect);
+			op(tail ? Op.ReturnCallIndirect : Op.CallIndirect);
 			relocs.push({off: b.len, kind: RWasmType, sym: "$t:" + sigOf(tys, i.ty), addend: 0});
 			Enc.uleb5(b, 0);
 			b.u8(0); // table 0
 		}
+		return false;
 	}
 
 	// MirWriter.special: atomics as plain accesses (one thread), float32 conversions
