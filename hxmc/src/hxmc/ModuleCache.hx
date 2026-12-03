@@ -147,7 +147,12 @@ class ModuleCache {
 		return state;
 
 	public static function install() {
-		compiler.Compiler.beforeTypingHook = hook;
+		// (first; one installed before, a compiler's own main's, after it)
+		var prev = compiler.Compiler.beforeTypingHook;
+		compiler.Compiler.beforeTypingHook = prev == null ? hook : (com, actx) -> {
+			hook(com, actx);
+			prev(com, actx);
+		}
 		if (Sys.systemName() == "Wasi") return;
 		mainThread = sys.thread.Thread.current();
 		core.Define.readHook = onRead;

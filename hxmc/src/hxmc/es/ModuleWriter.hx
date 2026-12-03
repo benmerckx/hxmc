@@ -127,7 +127,7 @@ class ModuleWriter extends Generator {
 		while (i < a.length && i < b.length - 1 && a[i] == b[i]) i++;
 		var up = [for (_ in i...a.length) ".."];
 		var r = up.concat(b.slice(i)).join("/");
-		return up.length == 0 ? "./" + r : r;
+		return up.length == 0 && !r.startsWith("../") ? "./" + r : r;
 	}
 
 	var RUNTIME(get, never):String;
@@ -209,7 +209,7 @@ class ModuleWriter extends Generator {
 		}
 		// (TypeScript: the types it names only, which nothing runs)
 		var typeFiles = [];
-		for (s => from in f.names.needs) if (from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
+		for (s => from in f.names.needs) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
 		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
 		for (d in typeFiles) {
 			var names = [for (s => from in f.names.needs) if (from == d && !f.needs.exists(s)) s.name];
@@ -217,13 +217,16 @@ class ModuleWriter extends Generator {
 			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, this.files[d].path)) + ";\n");
 		}
 		// (an ES module's exports: its default export, `"default"`; a named one, `"A"`, and its properties, `"A.B"`; all of
-		// them, wholeModule. A CommonJS module's `module.exports` is its default export)
-		for (r in requires) if (f.needs.exists(r.sym)) {
-			var from = " from " + Printer.quote(r.module) + ";\n";
-			if (r.path == null || r.path == "default") b.add("import " + (r.whole ? "* as " : "") + r.sym.name + from) else {
+		// them, wholeModule. A CommonJS module's `module.exports` is its default export. A module of a relative path: the
+		// output's, as from the output's main file (Genjs's one file). TypeScript: one it names as a type only, `import type`)
+		for (r in requires) {
+			var type = if (f.needs.exists(r.sym)) "" else if (f.names.needs.exists(r.sym)) "type " else continue;
+			var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
+			var from = " from " + Printer.quote(mod) + ";\n";
+			if (r.path == null || r.path == "default") b.add("import " + type + (r.whole ? "* as " : "") + r.sym.name + from) else {
 				var parts = r.path.split(".");
 				var first = parts.shift();
-				if (parts.length == 0) b.add("import { " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
+				if (parts.length == 0) b.add("import " + type + "{ " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
 					b.add("import { " + first + " as " + r.sym.name + "$" + first + " }" + from);
 					b.add("const " + r.sym.name + " = " + r.sym.name + "$" + first + "." + parts.join(".") + ";\n");
 				}

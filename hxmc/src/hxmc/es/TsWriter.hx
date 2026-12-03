@@ -35,9 +35,12 @@ class TsWriter extends ModuleWriter {
 
 	// a printer's types, as file f names them (`names`: what it names, which the file then imports)
 	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
-		p.types = new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
+		p.types = newTs(f, names);
 		super.preparePrinter(p, f, names);
 	}
+
+	// file f's types (`names`: what it names)
+	function newTs(f:OutFile, names:TypeNames):Ts return new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
 
 	// (code names it: TypeNames.enumValue, which its file's imports take)
 	public function enumValueRef(names:TypeNames):String {
@@ -53,6 +56,13 @@ class TsWriter extends ModuleWriter {
 	// a type's name in file f (null: none, `any`), imported as a type where it is another's (`names`)
 	public function typeRef(f:OutFile, names:TypeNames, t:ModuleType):Null<String> {
 		switch t {
+			// (a module's export, @:jsRequire's, @:js.import's: imported, as a type where nothing runs it; but a property of
+			// one, which code reads off the import, and all of a module's, a namespace)
+			case TClassDecl(c) if (isRequire(c)):
+				var r = requires.get(dot(c.clPath));
+				if (r.whole || (r.path != null && r.path.indexOf(".") >= 0)) return null;
+				names.needs.set(r.sym, -1);
+				return r.sym.name;
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				// (an extern of a class the program has, by its @:native path: that class)
 				var item = byPath.get(dot(c.clPath));
@@ -198,7 +208,7 @@ class TsWriter extends ModuleWriter {
 	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
 	function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = new Ts(t -> typeRef(file, file.names, t), () -> enumValueRef(file.names), this.props);
+		var ts = newTs(file, file.names);
 		var branded = false;
 		for (a => x in abstractTypes) if (x.file == file.id) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
@@ -242,6 +252,9 @@ export type EnumValue = Hx.EnumValue;
 			+ (index ? "export const index: typeof Hx.index = $hx.index;\n" : "");
 	}
 
+	// whether an extern is a global (not a module's export: @:jsRequire's)
+	function globalExtern(c:TClass):Bool return !isRequire(c);
+
 	// _externs.d.ts: the externs the program names by a global path (`React`, `a.b.C`), declared from the externs
 	// themselves (Dts), global (a namespace per package), but the std's, whose TypeScript's library has (its own
 	// declarations); a path several externs have is `any`, one of `window`'s a property of the Window interface;
@@ -249,7 +262,7 @@ export type EnumValue = Hx.EnumValue;
 	override function writeExterns(dir:String) {
 		var globals = new Map<TClass, String>();
 		for (t in com.types) switch t {
-			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && !isRequire(c) && !byPath.exists(dot(c.clPath))):
+			case TClassDecl(c) if (hasClassFlag(c, CExtern) && c.clKind.match(KNormal | KGeneric) && globalExtern(c) && !byPath.exists(dot(c.clPath))):
 				if (stdExtern(c)) continue;
 				var p = Genjs.getGeneratedClassPath(c);
 				var parts = p.pack.concat([p.name]);

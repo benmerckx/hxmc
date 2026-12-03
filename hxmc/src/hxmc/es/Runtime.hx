@@ -13,13 +13,16 @@ class Runtime {
 	static final NEEDS = Meta.Custom(":needs");
 	static final KEY = Meta.Custom(":key");
 
-	// Hx's fields, in its order (not its inline functions: none of `$hx`'s)
+	// Hx's fields, in its order (its inline functions too: those code calls where they are not inlined, -D no-inline)
 	final parts:Array<{name:String, key:String, field:TClassField, needs:Array<String>}> = [];
 
 	public function new(hx:Null<TClass>) {
-		if (hx == null) return;
+		if (hx != null) add(hx);
+	}
+
+	// a class's fields, `$hx`'s too (after Hx's: a runtime's own)
+	public function add(hx:TClass) {
 		for (f in hx.clStatics) {
-			if (f.cfKind.match(Method(MethInline))) continue;
 			var needs = [];
 			function walk(e:TExpr) {
 				switch e.eexpr {
