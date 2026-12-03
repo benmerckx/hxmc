@@ -953,7 +953,7 @@ abstract class Generator {
 
 	function collectAbstracts() {
 		for (t in com.types) switch t {
-			case TAbstractDecl(a) if (Casts.branded(a)):
+			case TAbstractDecl(a):
 				var item = a.aImpl == null ? null : byPath.get(dot(a.aImpl.clPath));
 				if (item != null) abstractTypes.set(a, {sym: item.sym, file: item.file}) else noImpl(t, a);
 			case _:
@@ -963,7 +963,7 @@ abstract class Generator {
 	// an abstract with no implementation (all functions inline)
 	function noImpl(t:ModuleType, a:TAbstract) {}
 
-	// branded abstracts: the binding of each one's type, and its file
+	// abstracts: the binding of each one's implementation (or type), and its file
 	final abstractTypes = new haxe.ds.ObjectMap<TAbstract, {sym:Sym, file:Int}>();
 	final typeOnly:Array<Sym> = [];
 	// modules: enum abstracts without implementation; their file gets an object of their values

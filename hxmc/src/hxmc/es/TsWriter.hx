@@ -190,7 +190,7 @@ class TsWriter extends ModuleWriter {
 		var out:Array<St> = [];
 		var ts = newTs(file, file.names);
 		var branded = false;
-		for (a => x in abstractTypes) if (x.file == file.id) {
+		for (a => x in abstractTypes) if (x.file == file.id && Casts.branded(a)) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
 				ts.scope = scope;
 				ts.type(t);

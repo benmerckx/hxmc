@@ -283,6 +283,7 @@ class ModuleWriter extends Generator {
 	// An abstract without an implementation class still needs a type for TypeScript, and an enum abstract needs its
 	// values object.
 	override function noImpl(t:ModuleType, a:TAbstract) {
+		if (!Casts.branded(a)) return;
 		var values = Casts.enumValues(a) != null;
 		if (typed || values) {
 			var s = new Sym(SType(t), a.aPath.name);
