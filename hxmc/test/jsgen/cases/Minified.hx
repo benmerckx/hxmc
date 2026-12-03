@@ -1,4 +1,4 @@
-// what -D hxmc.js.minify must keep (bundled-min): untyped code that names a
+// what -D js.minify must keep (bundled-min): untyped code that names a
 // local or a type by its name, the tokens whose spaces and line breaks matter
 // (in a split's file too)
 class Named {

@@ -24,7 +24,7 @@ package js;
 
 import js.Syntax; // import it here so it's always available in the compiler
 
-// hxmc: upstream's std/js/Boot.hx for -D hxmc.js=es. Reflection's data is on the classes, under the runtime's
+// hxmc: upstream's std/js/Boot.hx for -D js.mode=bundled. Reflection's data is on the classes, under the runtime's
 // symbols (`$hx.name`, `$hx.interfaces`, `$hx.properties`, `$hx.staticProperties`); a class's super class is its
 // prototype, an object's class its constructor; an interface's value checks `instanceof` itself; an enum is
 // an object of its constructors ($hx.declareEnum), a value an instance of one, which knows its enum.

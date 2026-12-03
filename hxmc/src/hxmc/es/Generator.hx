@@ -104,7 +104,7 @@ class OutFile {
 // -D hxmc.js=<mode> (Options):
 //   es          a main file, and a file per split point (js.Bundle.split, hxmc/portable/js/Bundle.hx), loaded when the
 //               split is called (Bundler)
-//   es-modules  an ES module per Haxe module (ModuleWriter; -D hxmc.js.hot: HotWriter)
+//   es-modules  an ES module per Haxe module (ModuleWriter; -D js.mode=hot: HotWriter)
 // in JavaScript, or TypeScript with an output named `.ts` (TsWriter). A generator a macro sets
 // (haxe.macro.Compiler.setCustomJSGenerator) comes after, and replaces it.
 //
@@ -146,7 +146,7 @@ abstract class Generator {
 	var current = 0;
 	// what the generator is asked to do (Options)
 	final options:Options;
-	// the layout: bundled (-D hxmc.js=es), or modules (-D hxmc.js=es-modules); one of them
+	// the layout: bundled (-D js.mode=bundled), or modules (-D js.mode=modules); one of them
 	// TypeScript's output (an output named `.ts`, es-modules: TsWriter)
 	final typed:Bool;
 	final ext:String;
@@ -181,7 +181,7 @@ abstract class Generator {
 		com.classPaths.iter(cp -> if (base == null && cp.path != "" && sys.FileSystem.exists(haxe.io.Path.addTrailingSlash(cp.path) + "js/Bundle.hx"))
 			base = haxe.io.Path.addTrailingSlash(cp.path) + "hxmc-es/");
 		if (base == null || !sys.FileSystem.exists(base))
-			core.Error.abort("hxmc.js: hxmc's std for JavaScript (hxmc-es beside js/Bundle.hx) is not on the class path", core.Globals.nullPos);
+			core.Error.abort("js.mode: hxmc's std for JavaScript (hxmc-es beside js/Bundle.hx) is not on the class path", core.Globals.nullPos);
 		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base + "_std/", StdTarget));
 		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base, StdTarget));
 	}
@@ -193,13 +193,15 @@ abstract class Generator {
 			if (!com.platform.match(Js)) return;
 			var options = Options.parse(com.defines, com.file, com.debug);
 			if (options == null) return;
+			// (implied by an output named .ts: set, for `#if js.mode`)
+			if (!core.Define.rawDefined(com.defines, "js.mode")) core.Define.rawDefineValue(com.defines, "js.mode", "modules");
 			// (the std's `#if (js_es >= 6)` code, before typing)
 			if (generators.Gctx.getEsVersion(com.defines) < 6)
 				context.Common.defineValue(com, core.Define.JsEs, "6");
 			overrideStd(com);
 			// (the runtime, which the generator writes as `$hx`: Runtime)
 			actx.classes.push({pack: ["js"], name: "Hx"});
-			// (-D hxmc.js.hot: the running program's side of a patch, which its classes' constructors and its patches call)
+			// (-D js.mode=hot: the running program's side of a patch, which its classes' constructors and its patches call)
 			if (options.layout.match(Modules(Hot))) actx.classes.push({pack: ["js"], name: "Hot"});
 			// (an enum is a class)
 			core.Define.rawUndefine(com.defines, "js_enums_as_arrays");
@@ -788,8 +790,8 @@ abstract class Generator {
 		stop();
 	}
 
-	// f of each, on the compiler's pool: but with -D disable-parallelism (-D hxmc.js.parallel: even then) or
-	// -D hxmc.js.serial, one after the other
+	// f of each, on the compiler's pool: but with -D disable-parallelism (-D js.parallel: even then) or
+	// -D js.serial, one after the other
 	function parallel<A>(l:Array<A>, f:A->Void) {
 		if (l.length < 2 || options.scheduling == Serial) {
 			for (x in l) f(x);
@@ -813,9 +815,9 @@ abstract class Generator {
 
 	// each used, in that order (replay).
 	function lowerAll() {
-		// (properties as JavaScript's, but with -D hxmc.js.properties=off; not TypeScript's)
+		// (properties as JavaScript's, but with -D js.properties=off; not TypeScript's)
 		propsOn = options.properties != null;
-		// (-D hxmc.js.minify.fields: what the lowering tells of the fields, FieldNames)
+		// (-D js.minify.fields: what the lowering tells of the fields, FieldNames)
 		switch options.layout {
 			case Bundled(b) if (fieldNames == null && b.fieldNames != null): fieldNames = new FieldNames(com, runtimeSource(), b.fieldNames.debug);
 			case _:
@@ -949,7 +951,7 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ properties as JavaScript's (Properties)
 
-	// (null: none, -D hxmc.js.properties=off; propsOn: as the lowerings run, which make it)
+	// (null: none, -D js.properties=off; propsOn: as the lowerings run, which make it)
 	var props:Null<Properties> = null;
 	var propsOn = false;
 
@@ -1113,7 +1115,7 @@ abstract class Generator {
 
 	var tight = false;
 
-	// (-D hxmc.js.minify.fields: the fields' names too, FieldNames)
+	// (-D js.minify.fields: the fields' names too, FieldNames)
 	var fieldNames:Null<FieldNames> = null;
 
 	var fieldsDebug = false;

@@ -12,7 +12,7 @@ using StringTools;
 // Haxe's types as TypeScript's: numbers, strings, booleans, arrays, functions, structures, `T | null` for Null<T>, the
 // program's classes and enums by their names (`ref`, which notes the import a name needs; null: `any`); typedefs and
 // abstracts are what they stand for; externs and what has no TypeScript counterpart are `any`. The declarations
-// (`_externs.d.ts`: TypeScript; -D dts: writeDts) and TypeScript's output (Ts) write them.
+// (`_externs.d.ts`: TypeScript; -D js.dts: writeDts) and TypeScript's output (Ts) write them.
 class Dts {
 	final ref:ModuleType->Null<String>;
 	// a structure's property as its accessor methods, which the code calls (Ts); else as the property (declarations)

@@ -12,7 +12,7 @@ import hxmc.es.StaticsPlacement;
 
 using StringTools;
 
-// The modules output (-D hxmc.js=es-modules): an ES module per Haxe module, of its path (`pack/A.js`), which imports what
+// The modules output (-D js.mode=modules): an ES module per Haxe module, of its path (`pack/A.js`), which imports what
 // it uses of the others; the runtime's module (`_hx.js`); the entry, the main module's file (com.file), which runs the
 // `__init__`s its module cannot (StaticsPlacement) and the main code. A split's code is where it is called, the modules it
 // needs loaded there (`import()`, SplitImports). The files' order is the order ES runs them in (ModuleOrder).

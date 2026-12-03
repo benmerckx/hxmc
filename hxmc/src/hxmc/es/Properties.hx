@@ -386,7 +386,7 @@ class Properties {
 		case _: false;
 	}
 
-	// what became of each (-D hxmc.js.properties_report)
+	// what became of each (-D js.properties=reported)
 	public function report():String {
 		var b = new StringBuf();
 		var pure = 0, keeps = 0, excluded = 0, statics = 0, none = 0;

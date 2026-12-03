@@ -24,7 +24,7 @@ import js.Boot;
 import js.Syntax;
 
 @:keepInit
-// hxmc: upstream's std/js/_std/Std.hx for -D hxmc.js=es
+// hxmc: upstream's std/js/_std/Std.hx for -D js.mode=bundled
 @:coreApi class Std {
 	@:deprecated('Std.is is deprecated. Use Std.isOfType instead.')
 	public static inline function is(v:Dynamic, t:Dynamic):Bool {

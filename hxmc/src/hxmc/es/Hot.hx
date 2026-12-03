@@ -4,7 +4,7 @@ import haxe.Json;
 import haxe.crypto.Md5;
 import haxe.io.Path;
 
-// -D hxmc.js.hot (es-modules): what a build has of the program that a running one can take without starting again
+// -D js.mode=hot (es-modules): what a build has of the program that a running one can take without starting again
 // (docs/js.md, "Hot reload"). Each build writes, beside the entry, `_hx_hot.json`: each declaration as named parts with
 // their hashes (a class's methods, fields, constructor; an enum's constructors; ...: HotWriter.hotPatch names them), the
 // names each file exports, and the runtime's parts. The next build compares its own with them: what changed in each

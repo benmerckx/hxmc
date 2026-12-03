@@ -23,23 +23,23 @@ generator writes ([Reflection](#reflection)).
 
 | Define | Effect |
 | --- | --- |
-| `hxmc.js=es` / `es-modules` | the generator and its mode |
-| `hxmc.js.minify` | (`es`) minified output: short names for types, module fields and locals, no whitespace the code does without ([Minifying](#minifying)) |
-| `hxmc.js.minify=aside` | (`es`) the program as it is, and beside it the minified one: `<output>.min.js`, its splits `<name>_<hash>.min.js` |
-| `hxmc.js.minify.fields` | (`es`, with `hxmc.js.minify`) the fields get short names too ([Fields' names](#fields-names)) |
-| `hxmc.js.minify.fields=debug` | the fields renamed readably (`x` to `x_`, in a family's namespace `x_<n>`), with or without `hxmc.js.minify` |
-| `hxmc.js.minify.fields_report` | (with `hxmc.js.minify.fields`) prints the names kept and why (`=names`: each name) |
-| `hxmc.js.hash-length=<n>` | (`es`) the digits of the hash in a split file's name (8) |
-| `hxmc.js.chunk-base=<expression>` | (`es`) the address split files are loaded relative to, as a JavaScript expression (default: the main file's) |
-| `hxmc.js.order_report` | prints the statics and `__init__`s that run after the types, the modules the entry runs first, the lazy statics and the classes moved to files of their own |
-| `hxmc.js.properties=off` | properties stay their accessor methods ([Properties](#properties)) |
-| `hxmc.js.properties_report` | prints what became of each property (not with `hxmc.js.properties=off`) |
-| `hxmc.js.hot` | (`es-modules`, not with TypeScript's output) each build can patch the program already running from the previous one ([Hot reload](#hot-reload)) |
+| `js.mode=bundled` / `es-modules` | the generator and its mode |
+| `js.minify` | (`es`) minified output: short names for types, module fields and locals, no whitespace the code does without ([Minifying](#minifying)) |
+| `js.minify=aside` | (`es`) the program as it is, and beside it the minified one: `<output>.min.js`, its splits `<name>_<hash>.min.js` |
+| `js.minify.fields` | (`es`, with `js.minify`) the fields get short names too ([Fields' names](#fields-names)) |
+| `js.minify.fields=debug` | the fields renamed readably (`x` to `x_`, in a family's namespace `x_<n>`), with or without `js.minify` |
+| `js.minify.fields_report` | (with `js.minify.fields`) prints the names kept and why (`=names`: each name) |
+| `js.chunk.hash_length=<n>` | (`es`) the digits of the hash in a split file's name (8) |
+| `js.chunk.base=<expression>` | (`es`) the address split files are loaded relative to, as a JavaScript expression (default: the main file's) |
+| `js.order_report` | prints the statics and `__init__`s that run after the types, the modules the entry runs first, the lazy statics and the classes moved to files of their own |
+| `js.properties=off` | properties stay their accessor methods ([Properties](#properties)) |
+| `js.properties=reported` | prints what became of each property (not with `js.properties=off`) |
+| `js.mode=hot` | (`es-modules`, not with TypeScript's output) each build can patch the program already running from the previous one ([Hot reload](#hot-reload)) |
 | `dts` | (`es`) `<output>.d.ts`, declaring what `@:expose` puts on the global object ([Modules](#modules)) |
 | `js-source-map`, `source-map`, `--debug` | a source map beside each file ([Source maps](#source-maps)) |
 | `source-map=inline` | the source map in the file, as a `data:` URL |
 | `source-map-content` | the sources' text in the maps |
-| `hxmc.js.serial` / `hxmc.js.parallel` | the lowerings one after the other / in parallel even with `-D disable-parallelism` (one or the other) |
+| `js.serial` / `js.parallel` | the lowerings one after the other / in parallel even with `-D disable-parallelism` (one or the other) |
 | `js-enums-as-arrays` | ignored: an enum's values are objects ([Enums](#enums)) |
 
 Defines are spelled with `-` or `_` alike. They are read once, before typing (`hxmc/src/hxmc/es/Options.hx`): one
@@ -108,7 +108,7 @@ Split files are loaded relative to `js.Bundle.base` when the program sets it,
 else relative to the main file: the running script's address
 (`document.currentScript`), `__filename` on node, or the address in the stack
 of its first line, when another script wraps it in a function;
-`-D hxmc.js.chunk-base` gives that address as an expression instead. They are
+`-D js.chunk.base` gives that address as an expression instead. They are
 loaded through `js.Bundle.import` (`importModule` in Haxe, where `import` is a
 keyword; a dynamic function), `import()` by default: a program may replace it,
 e.g. to retry a failed load with another address, as a browser caches a failed
@@ -122,7 +122,7 @@ A class is a `class`, its statics static fields in its body and its `__init__`
 a `static {}` block, where the code that initializes them can run there: the
 types it reaches are declared and initialized before. Statics and `__init__`s
 that cannot (a cycle) run after the types, in their order. `-D
-hxmc.js.order_report` lists them.
+js.order_report` lists them.
 
 ```js
 class Circle {
@@ -175,7 +175,7 @@ v; }`).
 `#x` is its class body's: a property with storage changes only where nothing
 else uses the storage as Haxe has it, a field of the instance. Not where code
 outside the class uses it (a subclass's accessor, an `__init__`, a split's
-code), where a static's value is set after its class (`hxmc.js.order_report`),
+code), where a static's value is set after its class (`js.order_report`),
 where reflection reads the fields of the class's instances or its own (a value
 of the class's type, an ancestor's or an interface's, or the class itself,
 given to `Reflect.field`, `Reflect.fields`, `Reflect.setField`,
@@ -211,8 +211,8 @@ its accessor methods. A variable only its class's constructor writes (`final`,
 `(default, null)`, `(default, never)`) is `readonly`; where the Haxe code writes
 it elsewhere (a method, a subclass, a constructor in two steps), it writes it as
 `(o as any).x = v`, as TypeScript lets it.
-`-D hxmc.js.properties=off` keeps every property as it is;
-`-D hxmc.js.properties_report` prints what became of each.
+`-D js.properties=off` keeps every property as it is;
+`-D js.properties=reported` prints what became of each.
 
 ## Reflection
 
@@ -337,7 +337,7 @@ own `enum` has no arguments and is not erasable.
 
 ## Minifying
 
-With `-D hxmc.js.minify` the types, module fields and locals get short names,
+With `-D js.minify` the types, module fields and locals get short names,
 the most used the shortest, and the generator writes no whitespace the code
 does without (a line break only where a semicolon could be inserted at it) and
 no `;` before a `}`. `true` and `false` are `!0` and `!1`, consecutive `let`s
@@ -348,7 +348,7 @@ reflection finds (`$hx.name`) are their Haxe paths, whatever their bindings'.
 
 ### Fields' names
 
-With `-D hxmc.js.minify.fields` too (`es` only: the modules of `es-modules` are
+With `-D js.minify.fields` too (`es` only: the modules of `es-modules` are
 imported by others, who read their fields by name), the fields get short names
 as well, classes' and structures' alike, the most used the shortest
 (`hxmc/src/hxmc/es/FieldNames.hx`). The analysis runs as the code is lowered; the
@@ -396,9 +396,9 @@ names are given when it is printed.
   (`Std.string`, `Type.enumConstructor`), `declareEnum` gets them apart (its
   `names`): the keys are short, the names not.
 
-`-D hxmc.js.minify.fields=debug` renames `x` to `x_` (in a family's namespace
+`-D js.minify.fields=debug` renames `x` to `x_` (in a family's namespace
 `x_<n>`), the output readable, to find a name that should have been kept;
-`-D hxmc.js.minify.fields_report` prints what was kept and why.
+`-D js.minify.fields_report` prints what was kept and why.
 
 ## Source maps
 
@@ -418,7 +418,7 @@ its hash and name too.
 
 ## Modules
 
-With `-D hxmc.js=es-modules`, each Haxe module becomes an ES module at its path
+With `-D js.mode=modules`, each Haxe module becomes an ES module at its path
 under the output's directory (`pack/Module.js`), which declares its types and
 exports them by their own names:
 
@@ -499,7 +499,7 @@ them so too (`const A = { ... }`), its constructor `A.new(...)` as well.
 So statics run as their modules load, in the order of the modules, rather than
 all of them after all `__init__`s as in a single file; where Haxe's order puts
 one after another it reaches, the module order does too. `-D
-hxmc.js.order_report` prints the modules the entry runs first, the statics
+js.order_report` prints the modules the entry runs first, the statics
 assigned after their file's classes and the lazy ones (with what they wait for),
 and the classes moved.
 
@@ -603,7 +603,7 @@ function falling out of a partial one fails (`Function lacks ending return
 statement`) under `strictNullChecks` only, `noImplicitReturns` or a `default:
 const x: never = c;` catching it without.
 
-`-D dts` in `es` (the bundle) writes `<output>.d.ts`: what `@:expose` puts on
+`-D js.dts` in `es` (the bundle) writes `<output>.d.ts`: what `@:expose` puts on
 the global object, declared under its path (`declare namespace a.b { class C
 {...} }`, `declare function f(...)`, `let v`): an exposed class's public API
 (constructor, methods, variables, properties as JavaScript has them, an
@@ -616,7 +616,7 @@ TypeScript's output) under `HxTypes` at its path (`HxTypes.pack.A`), the others
 
 ## Hot reload
 
-With `-D hxmc.js.hot` (es-modules, not minified, not TypeScript), a build can patch
+With `-D js.mode=hot` (es-modules, not minified, not TypeScript), a build can patch
 a program that is already running from the previous build, instead of having to
 restart it. This is for development; a release build leaves the define out.
 

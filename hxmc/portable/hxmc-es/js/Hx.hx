@@ -4,7 +4,7 @@ import js.Syntax;
 import js.lib.Object;
 import js.lib.Symbol;
 
-// The runtime of -D hxmc.js=es: `$hx`, an object of the symbols reflection's data is under, the registries and the
+// The runtime of -D js.mode=bundled: `$hx`, an object of the symbols reflection's data is under, the registries and the
 // functions the generated code calls. The generator writes the fields the program uses, with the fields those use
 // (what they read of Hx, and what `@:needs` names: what untyped code reads), as `$hx`'s, lowered and printed as the
 // program's code (minified with it); this class nowhere else (hxmc.es.Runtime). `{js.Bundle}` in untyped code is that

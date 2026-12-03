@@ -111,7 +111,7 @@ class ModuleOrder {
 				var main = m == null || m.cls == null ? null : m.cls.clStatics.get("main");
 				if (main != null) pos = main.cfNamePos else if (gen.com.main.mainExpr != null) pos = gen.com.main.mainExpr.epos;
 			}
-			Error.abort("hxmc.js=es-modules: the output's name, " + gen.files[0].path + ", is this module's file's (" + f.path
+			Error.abort("js.mode=modules: the output's name, " + gen.files[0].path + ", is this module's file's (" + f.path
 				+ ") but for case: name the output otherwise", pos);
 		}
 	}

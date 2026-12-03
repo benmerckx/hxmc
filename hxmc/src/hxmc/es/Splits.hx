@@ -398,7 +398,7 @@ class Splits {
 	// types that the chunks below it use); namesOf: the names a type's code
 	// defines (none for a type that generates nothing)
 	public function link(namesOf:ModuleType->Array<String>) {
-		// (anew: a build may link twice, its names differing, as -D hxmc.js.minify=aside does)
+		// (anew: a build may link twice, its names differing, as -D js.minify=aside does)
 		for (c in chunks) {
 			c.imports.resize(0);
 			c.exports.resize(0);
@@ -415,7 +415,7 @@ class Splits {
 				if (u.chunk == c || seen.exists(u.index)) continue;
 				seen.set(u.index, true);
 				if (namesOf(u.t).length == 0) continue;
-				if (!c.sees(u.chunk)) throw 'hxmc.js: ${u.key} is used in chunk ${c.name} but defined in one that does not load it';
+				if (!c.sees(u.chunk)) throw 'js.mode: ${u.key} is used in chunk ${c.name} but defined in one that does not load it';
 				u.chunk.exported.set(u.index, u);
 				for (n in namesOf(u.t)) c.used.set(n, true);
 			}

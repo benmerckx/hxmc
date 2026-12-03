@@ -9,7 +9,7 @@ import hxmc.es.Generator;
 
 // what a lowering used of the program (Lower.Resolve's calls), in its order; `file`: the file its code is in
 enum Use {
-	// (a field's code begins: what it tells of the fields' names, -D hxmc.js.minify.fields)
+	// (a field's code begins: what it tells of the fields' names, -D js.minify.fields)
 	UScope(fields:Null<FieldNames.FieldLog>);
 	UDeclare(s:Sym);
 	UType(t:ModuleType, p:Pos, file:Int);

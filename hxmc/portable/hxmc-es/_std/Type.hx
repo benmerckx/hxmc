@@ -19,7 +19,7 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
-// hxmc: upstream's std/js/_std/Type.hx for -D hxmc.js=es: reflection's data under the runtime's symbols ($hx), enums as classes
+// hxmc: upstream's std/js/_std/Type.hx for -D js.mode=bundled: reflection's data under the runtime's symbols ($hx), enums as classes
 enum ValueType {
 	TNull;
 	TInt;

@@ -69,7 +69,7 @@ enum Ref {
 	RAbstract(a:TAbstract);
 }
 
-// the namespace a field's name is renamed in (FieldNames, -D hxmc.js.minify.fields): a class family's instances', its
+// the namespace a field's name is renamed in (FieldNames, -D js.minify.fields): a class family's instances', its
 // statics', an enum's constructors', their parameters'; NGlobal: the global one
 enum Ns {
 	NGlobal;

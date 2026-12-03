@@ -3,19 +3,17 @@ package hxmc.es;
 import core.Define;
 import core.Error;
 
-// What the generator is asked to do (docs/js.md), read from the defines once, before typing: a combination that makes
-// no sense is an error there, and the rest of the generator reads only this.
+// What the generator is asked to do (docs/js.md), read from the defines once, before typing. A combination that makes
+// no sense is an error here; the rest of the generator reads only this.
 @:structInit class Options {
 	public final layout:Layout;
-	// -D hxmc.js.properties (=off: none): properties as JavaScript's accessors; _report: which, and why not
+	// null: -D js.properties=off
 	public final properties:Null<{report:Bool}>;
-	// --debug, -D js-source-map, -D source-map (=inline: embedded in the files), -D source-map-content: the sources in them too
 	public final sourceMaps:Null<{embedded:Bool, content:Bool}>;
 	public final scheduling:Scheduling;
-	// -D hxmc.js.order_report: the modules' order and the statics' places, and why
 	public final orderReport:Bool;
 
-	// the options, or null without -D hxmc.js
+	// null: hxmc's generator is not asked for (no -D js.mode, no output named .ts)
 	public static function parse(defines:DefineContext, file:String, debug:Bool):Null<Options> {
 		inline function has(k:String) return Define.rawDefined(defines, k);
 		inline function value(k:String) return Define.rawDefinedValueSafe(defines, k);
@@ -24,40 +22,41 @@ import core.Error;
 			return null;
 		}
 		var ts = StringTools.endsWith(file, ".ts");
-		var bundledOnly = ["hxmc.js.minify", "hxmc.js.minify.fields", "hxmc.js.hash_length", "hxmc.js.chunk_base", "dts"];
-		var layout = switch value("hxmc.js") {
-			case "": return null;
-			case "es":
-				if (ts) reject("hxmc.js=es: TypeScript's output (an output named .ts) is es-modules's");
-				if (has("hxmc.js.hot")) reject("hxmc.js.hot: es-modules's (-D hxmc.js=es-modules)");
-				var fields = !has("hxmc.js.minify.fields") ? null : {
-					debug: value("hxmc.js.minify.fields") == "debug",
-					report: has("hxmc.js.minify.fields_report") ? {names: value("hxmc.js.minify.fields_report") == "names"} : null
+		var bundledOnly = ["js.minify", "js.minify.fields", "js.minify.fields_report", "js.chunk.hash_length", "js.chunk.base", "js.dts"];
+		var mode = value("js.mode");
+		if (mode == "" && !ts) return null;
+		if (mode != "bundled") for (k in bundledOnly) if (has(k)) reject(k + ": only with -D js.mode=bundled");
+		var layout = switch mode {
+			case "bundled":
+				if (ts) reject("js.mode=bundled: an output named .ts is TypeScript, which is modules only");
+				var fields = !has("js.minify.fields") ? null : {
+					debug: value("js.minify.fields") == "debug",
+					report: has("js.minify.fields_report") ? {names: value("js.minify.fields_report") == "names"} : null
 				};
-				if (fields == null && has("hxmc.js.minify.fields_report")) reject("hxmc.js.minify.fields_report: of -D hxmc.js.minify.fields");
-				var hash = has("hxmc.js.hash_length") ? Std.parseInt(value("hxmc.js.hash_length")) : 8;
-				if (hash == null || hash < 1) reject("hxmc.js.hash_length: a number of characters, not " + value("hxmc.js.hash_length"));
+				if (fields == null && has("js.minify.fields_report")) reject("js.minify.fields_report: only with -D js.minify.fields");
+				var hash = has("js.chunk.hash_length") ? Std.parseInt(value("js.chunk.hash_length")) : 8;
+				if (hash == null || hash < 1) reject("js.chunk.hash_length: a number of characters, not " + value("js.chunk.hash_length"));
 				Bundled({
-					minify: !has("hxmc.js.minify") ? Off : value("hxmc.js.minify") == "aside" ? Aside : On,
+					minify: !has("js.minify") ? Off : value("js.minify") == "aside" ? Aside : On,
 					fieldNames: fields,
 					hashLength: hash,
-					chunkBase: has("hxmc.js.chunk_base") ? value("hxmc.js.chunk_base") : null,
-					dts: has("dts")
+					chunkBase: has("js.chunk.base") ? value("js.chunk.base") : null,
+					dts: has("js.dts")
 				});
-			case "es-modules":
-				// (a bundler minifies modules, and their fields are what other modules import; the splits are import()s, the
-				// declarations TypeScript's output's)
-				for (k in bundledOnly) if (has(k)) reject(k + ": the bundled output's (-D hxmc.js=es), not es-modules's");
-				if (has("hxmc.js.hot")) {
-					// (a patch is JavaScript the running program imports, which TypeScript's output is not until compiled)
-					if (ts) reject("hxmc.js.hot: not with TypeScript's output (an output named .ts)");
-					Modules(Hot);
-				} else Modules(ts ? Ts : Esm);
-			case m: reject("hxmc.js: unknown mode " + m + " (es, es-modules)");
+			case "" | "modules": Modules(ts ? Ts : Esm);
+			case "hot":
+				// (a patch is JavaScript the running program imports, which TypeScript is not until compiled)
+				if (ts) reject("js.mode=hot: not with an output named .ts");
+				Modules(Hot);
+			case m: reject("js.mode: unknown mode " + m + " (bundled, modules, hot)");
 		}
-		var properties = value("hxmc.js.properties") == "off" ? null : {report: has("hxmc.js.properties_report")};
-		if (properties == null && has("hxmc.js.properties_report")) reject("hxmc.js.properties_report: not with -D hxmc.js.properties=off");
-		if (has("hxmc.js.serial") && has("hxmc.js.parallel")) reject("hxmc.js.serial and hxmc.js.parallel: one or the other");
+		var properties = switch value("js.properties") {
+			case "": {report: false};
+			case "reported": {report: true};
+			case "off": null;
+			case p: reject("js.properties: unknown value " + p + " (off, reported)");
+		}
+		if (has("js.serial") && has("js.parallel")) reject("js.serial and js.parallel: one or the other");
 		return {
 			layout: layout,
 			properties: properties,
@@ -65,47 +64,38 @@ import core.Error;
 				embedded: value(Define.SourceMap) == "inline",
 				content: has(Define.SourceMapContent)
 			} : null,
-			scheduling: has("hxmc.js.serial") ? Serial : has("hxmc.js.parallel") ? Parallel : Pool,
-			orderReport: has("hxmc.js.order_report")
+			scheduling: has("js.serial") ? Serial : has("js.parallel") ? Parallel : Pool,
+			orderReport: has("js.order_report")
 		};
 	}
 }
 
-// -D hxmc.js=es: a file, and one per split; -D hxmc.js=es-modules: an ES module per Haxe module
 enum Layout {
 	Bundled(b:Bundling);
 	Modules(kind:ModuleKind);
 }
 
 typedef Bundling = {
-	// -D hxmc.js.minify (=aside: also `<output>.min.js`)
 	minify:Minify,
-	// -D hxmc.js.minify.fields (=debug: readable names); _report (=names: each name)
 	fieldNames:Null<{debug:Bool, report:Null<{names:Bool}>}>,
-	// -D hxmc.js.hash_length: of the splits' files' names
 	hashLength:Int,
-	// -D hxmc.js.chunk_base: where the splits' files are (else where the main file was loaded from)
 	chunkBase:Null<String>,
-	// -D dts: the declarations beside the output
 	dts:Bool,
 }
 
 enum Minify {
 	Off;
 	On;
+	// also `<output>.min.js`, beside the unminified output
 	Aside;
 }
 
 enum ModuleKind {
 	Esm;
-	// an output named `.ts`
 	Ts;
-	// -D hxmc.js.hot: a patch of the program running, where it can be one
 	Hot;
 }
 
-// the lowerings: on the compiler's pool (none with -D disable-parallelism), one after the other (-D hxmc.js.serial),
-// in parallel even so (-D hxmc.js.parallel)
 enum Scheduling {
 	Pool;
 	Serial;

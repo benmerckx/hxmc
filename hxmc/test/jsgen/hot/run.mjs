@@ -1,4 +1,4 @@
-// -D hxmc.js.hot: a case of hxmc/test/jsgen/hot (JsGenCheck) run through its versions, in one process: the first
+// -D js.mode=hot: a case of hxmc/test/jsgen/hot (JsGenCheck) run through its versions, in one process: the first
 // version built and run, then each next one built and its patch applied (or the reason it is none printed), the
 // program's `tick()` printed after each. `node run.mjs <haxe> <case dir> <out dir> <portable> v1 v2 ...`
 import { execFileSync } from "node:child_process";
@@ -12,7 +12,7 @@ writeFileSync(out + "/package.json", '{"type": "module"}\n');
 const build = (v) => {
 	try {
 		execFileSync(haxe, ["-cp", `${dir}/${v}`, "-cp", `${dir}/common`, "-cp", portable, "-main", "Main",
-			"-D", "hxmc.js=es-modules", "-D", "hxmc.js.hot", "--js", `${out}/index.js`], { stdio: "pipe" });
+			"-D", "js.mode=hot", "--js", `${out}/index.js`], { stdio: "pipe" });
 	} catch (e) {
 		console.log(`${v}: build failed\n${e.stdout}${e.stderr}`);
 		process.exit(1);

@@ -9,7 +9,7 @@ import core.Texpr;
 import generators.Gctx;
 import hxmc.es.Es.Ns;
 
-// -D hxmc.js.minify.fields: short names for the program's fields, classes' and structures' alike, but for the names
+// -D js.minify.fields: short names for the program's fields, classes' and structures' alike, but for the names
 // something outside the program reads (a name, not a field: a name kept is kept everywhere, so whatever unifies with
 // what, the names agree).
 //
@@ -52,11 +52,11 @@ class FieldNames implements FieldSink {
 
 	// the short name of each renamed field name
 	public final rename = new StringMap<String>();
-	// (-D hxmc.js.minify.fields_report) what kept a name, by name
+	// (-D js.minify.fields_report) what kept a name, by name
 	public final kept = new StringMap<String>();
 
 	final com:Gctx;
-	// (-D hxmc.js.minify.fields=debug: `name_`, readable)
+	// (-D js.minify.fields=debug: `name_`, readable)
 	final debug:Bool;
 	final uses = new StringMap<Int>();
 	final kids = new Map<TClass, Array<TClass>>();
@@ -73,7 +73,7 @@ class FieldNames implements FieldSink {
 	final escapingOwn = new Map<TClass, Int>();
 	final calls:Array<{f:TClassField, args:Array<T>, ret:T}> = [];
 	final instanceTypes:Array<T> = [];
-	// the string constants (a name passed around as one: kept, -D hxmc.js.minify.fields=strings)
+	// the string constants (a name passed around as one: kept, -D js.minify.fields=strings)
 	final strings = new StringMap<Bool>();
 	// (the report: which reflection fires, where)
 	final hits = new StringMap<Bool>();

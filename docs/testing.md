@@ -166,8 +166,8 @@ and TypeScript (`ts`: es-modules with a `.ts` output), and runs it under node
 `strict` but `strictNullChecks`; an error fails the suite. A `*` in
 `skips.txt` means hxmc's own targets; the generator's are named (`es`,
 `es-modules`, `ts`). All three run the whole suite (1620 tests), none skipped.
-`JSGEN_DEFINES=` adds defines (space-separated): `JSGEN_DEFINES="hxmc.js.minify
-hxmc.js.minify.fields" make jsgen-suites JSGEN_TARGETS=es` runs it minified with the
+`JSGEN_DEFINES=` adds defines (space-separated): `JSGEN_DEFINES="js.minify
+js.minify.fields" make jsgen-suites JSGEN_TARGETS=es` runs it minified with the
 fields renamed (docs/js.md; bundled only), which passes too.
 
 ## CI

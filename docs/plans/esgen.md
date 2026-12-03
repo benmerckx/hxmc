@@ -1,6 +1,6 @@
 # Plans: the ES generator
 
-hxmc's own JavaScript generator (`-D hxmc.js=es|es-modules`), beside the
+hxmc's own JavaScript generator (`-D js.mode=bundled|es-modules`), beside the
 port of `genjs.ml`. It replaced the first hxmc modes, which were refactors of
 Genjs bound to its output and its runtime. What it is and does:
 [docs/js.md](../js.md). Open:
@@ -23,8 +23,8 @@ Genjs bound to its output and its runtime. What it is and does:
 - **Caching lowered modules in the compilation server.** A module's
   lowering depends on its post-filter types and the build's options only.
 - **npm packages** from es-modules: later, once modules have proven
-  themselves (bundled output plus `-D dts` is the way to publish until then).
-- **Hot reload** (`-D hxmc.js.hot`, docs/js.md, Hot reload): classes'
+  themselves (bundled output plus `-D js.dts` is the way to publish until then).
+- **Hot reload** (`-D js.mode=hot`, docs/js.md, Hot reload): classes'
   methods, constructors, variables, statics and super classes, enums'
   constructors added, abstracts' and modules' functions are patched. Open: a
   driver (`haxe --dev`: watch, build, push the patch over a WebSocket); a

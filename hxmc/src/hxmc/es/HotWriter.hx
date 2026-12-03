@@ -11,7 +11,7 @@ import hxmc.es.Generator;
 
 using StringTools;
 
-// -D hxmc.js.hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
+// -D js.mode=hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
 // the declarations as the files assembled them (declared), compared part by part (hotPatch); the classes' constructors
 // ask js.Hot first (classDecl), modules' functions get a setter (moduleFields)
 class HotWriter extends ModuleWriter {
@@ -40,7 +40,7 @@ class HotWriter extends ModuleWriter {
 		return docs;
 	}
 
-	// (-D hxmc.js.hot) `bind`: js.Hot's, which a patch's methods reach (hxmc-es/js/Hot.hx)
+	// (-D js.mode=hot) `bind`: js.Hot's, which a patch's methods reach (hxmc-es/js/Hot.hx)
 	static final BIND = "function (o, name) {\n\treturn {js.Hot}.bind(o, name);\n}";
 
 	override function runtimeValues():Map<String, String> return ["bind" => BIND];
@@ -88,7 +88,7 @@ class HotWriter extends ModuleWriter {
 		if (setter != null) deferredStatics.push(setter);
 	}
 
-	// (-D hxmc.js.hot) the build's declarations compared with those of the program running (Hot), part by part: where
+	// (-D js.mode=hot) the build's declarations compared with those of the program running (Hot), part by part: where
 	// what changed is what a patch can change, a patch's file, which imports the running declarations and changes them
 	// with js.Hot's functions, at once:
 	//   Hot.apply([Hot.cls(C, class C$hot extends S { ... }, {...}), Hot.enumeration(E, {...}), ...])
@@ -190,7 +190,7 @@ class HotWriter extends ModuleWriter {
 		]))));
 	}
 
-	// (hot) js.Hot, which the program has with -D hxmc.js.hot (Generator.install), and its function `name`, used by the file being
+	// (hot) js.Hot, which the program has with -D js.mode=hot (Generator.install), and its function `name`, used by the file being
 	// assembled
 	function hotStatic(name:String):Ex {
 		var c = byPath.get("js.Hot").cls;

@@ -108,7 +108,7 @@ class Printer {
 	public var backed:Null<(TClassField, Ex)->Ex> = null;
 	// (-D js-source-map) the map the printed text is marked for (SourceMap)
 	public var smap:Null<SourceMap> = null;
-	// (-D hxmc.js.hot) the generator's #private fields as fields of symbols: a patch's methods are of a class of their
+	// (-D js.mode=hot) the generator's #private fields as fields of symbols: a patch's methods are of a class of their
 	// own, which a #private name is not of (Hot)
 	public var hot = false;
 

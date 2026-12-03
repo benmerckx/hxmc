@@ -12,14 +12,14 @@ import hxmc.es.Dts;
 
 using StringTools;
 
-// The bundled output (-D hxmc.js=es): the program in one file, and a file per split (js.Bundle.split).
+// The bundled output (-D js.mode=bundled): the program in one file, and a file per split (js.Bundle.split).
 //
 // The main file is a classic script as much as a module (`"use strict";` and a block, so nothing is a global): a page
 // may load it either way. A split's file is a module whose default export takes the bindings it uses from the files
 // loaded before it (by name: `$hx.scope`), defines its types, adds those later files use to the scope and returns its
 // initializers; `$hx.load(name)` loads it once (js.Bundle.import, relative to js.Bundle.base or the main file).
 //
-// Minified (-D hxmc.js.minify), its names are short (shorten), its fields' too with -D hxmc.js.minify.fields (FieldNames).
+// Minified (-D js.minify), its names are short (shorten), its fields' too with -D js.minify.fields (FieldNames).
 class Bundler extends Generator {
 	public final bundled:Bundling;
 
@@ -85,7 +85,7 @@ class Bundler extends Generator {
 		if (dir != "") sys.FileSystem.createDirectory(dir);
 		var files = this.files;
 		var written = new Map<String, Bool>();
-		// (-D hxmc.js.minify: the output minified; =aside: also `<output>.min.js`, its splits `<name>_<hash>.min.js`)
+		// (-D js.minify: the output minified; =aside: also `<output>.min.js`, its splits `<name>_<hash>.min.js`)
 		var passes = bundled.minify == Aside ? [false, true] : [bundled.minify == On];
 		timed("fields", prepareFieldNames);
 		for (min in passes) {
@@ -218,7 +218,7 @@ class Bundler extends Generator {
 
 	var fieldsFinished = false;
 
-	// (-D hxmc.js.minify.fields, after the lowering: the names, FieldNames.finish)
+	// (-D js.minify.fields, after the lowering: the names, FieldNames.finish)
 	function prepareFieldNames() {
 		if (fieldNames == null || fieldsFinished) return;
 		fieldsFinished = true;

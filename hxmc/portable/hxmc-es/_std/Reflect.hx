@@ -19,7 +19,7 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
-// hxmc: upstream's std/js/_std/Reflect.hx for -D hxmc.js=es: a property's accessor methods are in its class's
+// hxmc: upstream's std/js/_std/Reflect.hx for -D js.mode=bundled: a property's accessor methods are in its class's
 // metadata (js.Boot); a property that is a JavaScript accessor has none
 @:coreApi class Reflect {
 	@:pure
