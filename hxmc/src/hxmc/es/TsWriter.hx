@@ -72,22 +72,21 @@ class TsWriter extends ModuleWriter {
 	}
 
 	// so do modules used only for types
-	override function requireImports(b:StringBuf, f:OutFile, path:String) {
-		var typeNeeds = typeNeeds(f);
-		for (r in requires) {
-			var type = if (f.needs.exists(r.sym)) "" else if (typeNeeds.exists(r.sym)) "type " else continue;
-			requireImport(b, r, path, type);
-		}
+	override function requireKind(f:OutFile, s:Sym):Null<String> return f.needs.exists(s) ? "" : typeNeeds(f).exists(s) ? "type " : null;
+
+	// the names of each part being printed
+	final partNames = new haxe.ds.ObjectMap<Printer, TypeNames>();
+
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool) {
+		var names = part ? new TypeNames() : namesOf(f);
+		if (part) partNames.set(p, names);
+		p.types = newTs(f, names);
+		super.preparePrinter(p, f, part);
 	}
 
-	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {
-		var own = namesOf(f), names = part ? new TypeNames() : own;
-		p.types = newTs(f, names);
-		var merge = super.preparePrinter(p, f, part);
-		return !part ? merge : () -> {
-			if (merge != null) merge();
-			names.addTo(own);
-		}
+	override function printed(f:OutFile, part:Printer) {
+		partNames.get(part).addTo(namesOf(f));
+		partNames.remove(part);
 	}
 
 	function newTs(f:OutFile, names:TypeNames):Ts return new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);

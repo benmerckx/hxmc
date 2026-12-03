@@ -189,9 +189,27 @@ class ModuleWriter extends Generator {
 			return b.toString();
 		}
 		fileImports(b, f, path);
-		requireImports(b, f, path);
+		// @:jsRequire and @:js.import modules. A CommonJS module's `module.exports` is its default export. Relative paths
+		// are relative to the main output file, as in Genjs's single file.
+		for (r in requires) {
+			var type = requireKind(f, r.sym);
+			if (type == null) continue;
+			var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
+			var from = " from " + Printer.quote(mod) + ";\n";
+			if (r.path == null || r.path == "default") b.add("import " + type + (r.whole ? "* as " : "") + r.sym.name + from) else {
+				var parts = r.path.split(".");
+				var first = parts.shift();
+				if (parts.length == 0) b.add("import " + type + "{ " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
+					b.add("import { " + first + " as " + r.sym.name + "$" + first + " }" + from);
+					b.add("const " + r.sym.name + " = " + r.sym.name + "$" + first + "." + parts.join(".") + ";\n");
+				}
+			}
+		}
 		return b.toString();
 	}
+
+	// how f imports the module bound to s: "" for its values, null if it does not
+	function requireKind(f:OutFile, s:Sym):Null<String> return f.needs.exists(s) ? "" : null;
 
 	// the program's files f imports, in run order
 	function fileImports(b:StringBuf, f:OutFile, path:String) {
@@ -204,33 +222,10 @@ class ModuleWriter extends Generator {
 		}
 	}
 
-	// @:jsRequire and @:js.import modules f uses
-	function requireImports(b:StringBuf, f:OutFile, path:String) {
-		for (r in requires) if (f.needs.exists(r.sym)) requireImport(b, r, path, "");
-	}
-
-	// A CommonJS module's `module.exports` is its default export. Relative paths are relative to the main output file,
-	// as in Genjs's single file. `type` is "type " for a type-only import.
-	function requireImport(b:StringBuf, r:Require, path:String, type:String) {
-		var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
-		var from = " from " + Printer.quote(mod) + ";\n";
-		if (r.path == null || r.path == "default") b.add("import " + type + (r.whole ? "* as " : "") + r.sym.name + from) else {
-			var parts = r.path.split(".");
-			var first = parts.shift();
-			if (parts.length == 0) b.add("import " + type + "{ " + (first == r.sym.name ? first : first + " as " + r.sym.name) + " }" + from) else {
-				b.add("import { " + first + " as " + r.sym.name + "$" + first + " }" + from);
-				b.add("const " + r.sym.name + " = " + r.sym.name + "$" + first + "." + parts.join(".") + ";\n");
-			}
-		}
-	}
-
 	// ------------------------------------------------------------------ layout hooks
 
 	// A split's call site loads the modules its code needs.
-	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {
-		p.splitImport = id -> splitImports.splitImport(f.id, id);
-		return super.preparePrinter(p, f, part);
-	}
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool) p.splitImport = id -> splitImports.splitImport(f.id, id);
 
 	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
 

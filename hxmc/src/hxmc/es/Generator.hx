@@ -58,9 +58,6 @@ class Item {
 	}
 }
 
-// an extern with @:jsRequire or @:js.import, bound to `sym`. `esm` means an `import` statement, even in a bundle.
-typedef Require = {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}
-
 class OutFile {
 	public final id:Int;
 	public final chunk:Splits.Chunk;
@@ -108,8 +105,8 @@ abstract class Generator {
 	final localNames = new Map<String, Bool>();
 	// whether code uses an interface as a value (instanceof)
 	var interfaceValues = false;
-	// externs with @:jsRequire or @:js.import, by path
-	final requires = new Map<String, Require>();
+	// externs with @:jsRequire or @:js.import. `esm` means an `import` statement, even in a bundle.
+	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}>();
 	var mainCode:Array<St> = [];
 	final kids = new Map<TClass, Array<TClass>>();
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
@@ -241,8 +238,10 @@ abstract class Generator {
 	function hasValue(f:OutFile):Bool return true;
 
 	// Sets up a printer for f. A `part` of f is printed beside its other parts, so what it collects must go into copies
-	// of its own; the function returned merges them into f's once all parts are printed (TsWriter's type names).
-	function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> return null;
+	// of its own, which `printed` adds to f's once all parts are printed (TsWriter's type names).
+	function preparePrinter(p:Printer, f:OutFile, part:Bool) {}
+
+	function printed(f:OutFile, part:Printer) {}
 
 	// top-level declarations of untyped code, made global
 	function globalized(init:Array<St>):Array<St> return [];
@@ -662,26 +661,24 @@ abstract class Generator {
 		sys.io.File.saveContent(path, r.code + (StringTools.endsWith(r.code, "\n") ? "" : "\n") + "//# sourceMappingURL=" + url + "\n");
 	}
 
-	function printer(f:OutFile):Printer return newPrinter(f, false).p;
-
 	// Printers run in parallel, so nothing they ask of the generator may change it. A part of a file gets its own piece
-	// of the source map, and `merge` adds what else it collected to the file's.
-	function newPrinter(f:OutFile, part:Bool):{p:Printer, merge:Null<Void->Void>} {
+	// of the source map.
+	function printer(f:OutFile, part = false):Printer {
 		var p = new Printer(tight);
-		var merge = preparePrinter(p, f, part);
+		preparePrinter(p, f, part);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
 		p.accessor = accessors.accessorEx;
 		p.backed = accessors.backedEx;
 		p.smap = part && f.smap != null ? f.smap.child() : f.smap;
-		return {p: p, merge: merge};
+		return p;
 	}
 
 	// Prints each statement (with the blank lines after it) as its own part, all in parallel, so one big file does not
 	// hold up the rest.
 	function printAll(docs:Array<Array<St>>):Array<String> {
-		var parts:Array<{f:OutFile, from:Int, to:Int, printer:{p:Printer, merge:Null<Void->Void>}}> = [];
+		var parts:Array<{f:OutFile, from:Int, to:Int, p:Printer}> = [];
 		for (f in files) {
 			var pieces = docs[f.id], i = 0;
 			while (i < pieces.length) {
@@ -691,7 +688,7 @@ abstract class Generator {
 					f: f,
 					from: i,
 					to: j,
-					printer: newPrinter(f, true)
+					p: printer(f, true)
 				});
 				i = j;
 			}
@@ -699,15 +696,13 @@ abstract class Generator {
 		var texts = [for (_ in parts) ""];
 		parallel([for (k in 0...parts.length) k], k -> {
 			var x = parts[k];
-			var p = x.printer.p;
-			for (i in x.from...x.to) p.statement(docs[x.f.id][i]);
-			texts[k] = p.toString();
+			for (i in x.from...x.to) x.p.statement(docs[x.f.id][i]);
+			texts[k] = x.p.toString();
 		});
 		var out = [for (_ in files) new StringBuf()];
 		for (k in 0...parts.length) {
 			out[parts[k].f.id].add(texts[k]);
-			var merge = parts[k].printer.merge;
-			if (merge != null) merge();
+			printed(parts[k].f, parts[k].p);
 		}
 		return [for (b in out) b.toString()];
 	}
