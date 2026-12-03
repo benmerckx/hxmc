@@ -138,12 +138,18 @@ class Bundler extends Generator {
 	function mainFile(body:String):String {
 		var out = new StringBuf();
 		out.add(header());
+		// (@:js.import's: `import`s, first, as Genjs has them: the output an ES module)
+		for (r in requires) if (r.esm) {
+			var from = " from " + Printer.quote(r.module) + ";\n";
+			out.add(r.whole ? "import * as " + r.sym.name + from : r.path == "default" ? "import " + r.sym.name + from
+				: "import { " + (r.path == r.sym.name ? r.path : r.path + " as " + r.sym.name) + " }" + from);
+		}
 		// (a directive: before the included files, which a classic script would have it after)
 		out.add("\"use strict\";\n");
 		for (f in this.com.includeFiles) if (f.position == "top") out.add(sys.io.File.getBytes(f.file).toString() + "\n;\n");
 		out.add("{\n");
 		for (f in this.com.includeFiles) if (f.position != "top") out.add(sys.io.File.getBytes(f.file).toString() + "\n;\n");
-		for (r in requires) {
+		for (r in requires) if (!r.esm) {
 			var req = "require(" + Printer.quote(r.module) + ")" + (r.path == null ? "" : "." + r.path);
 			out.add("const " + r.sym.name + " = " + req + ";\n");
 		}

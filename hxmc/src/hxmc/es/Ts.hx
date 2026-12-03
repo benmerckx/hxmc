@@ -31,9 +31,10 @@ class Ts implements Types {
 
 	public var scope:Array<String> = [];
 
-	public function new(ref, enumValue, ?props) {
+	// (dts: the types' mapping, else Dts's)
+	public function new(ref, enumValue, ?props, ?dts:Dts) {
 		this.ref = ref;
-		dts = new Dts(ref, true);
+		this.dts = dts ?? new Dts(ref, true);
 		this.enumValue = enumValue;
 		this.props = props;
 	}
@@ -64,9 +65,17 @@ class Ts implements Types {
 			var n = validIdent(f.cfName) ? f.cfName : Printer.quote(f.cfName);
 			var opt = core.Meta.has(core.Meta.Optional, f.cfMeta) ? "?" : "";
 			switch [f.cfKind, follow(f.cfType)] {
-				case [Var(_), _]:
-					var ro = Properties.readonlyVar(f) || (props != null && props.readonlyProperty(f)) ? "readonly " : "";
-					if (isPhysicalField(f) || (props != null && !props.unchanged(f))) b.add(indent + "\t" + ro + n + opt + ": " + type(f.cfType) + ";\n");
+				// (a property: its accessors, `get n(): T` where it reads, `set n(v: T)` where it writes (a getter alone: TypeScript's
+				// `readonly`), which tell it from a variable to what reads the output back; an optional one as a variable: an
+				// accessor is not optional)
+				case [Var(v), _] if (isPhysicalField(f) || (props != null && !props.unchanged(f))):
+					if (opt == "" && (v.vRead.match(AccCall) || v.vWrite.match(AccCall))) {
+						if (v.vRead.match(AccCall | AccNormal)) b.add(indent + "\tget " + n + "(): " + type(f.cfType) + ";\n");
+						if (v.vWrite.match(AccCall | AccNormal)) b.add(indent + "\tset " + n + "(v: " + type(f.cfType) + ");\n");
+					} else {
+						var ro = Properties.readonlyVar(f) || (props != null && props.readonlyProperty(f)) ? "readonly " : "";
+						b.add(indent + "\t" + ro + n + opt + ": " + type(f.cfType) + ";\n");
+					}
 				case [Method(_), TFun(_)] if (!jsAccessor(f)):
 					var inner = scope;
 					scope = inner.concat([for (p in f.cfParams) p.ttpName]);

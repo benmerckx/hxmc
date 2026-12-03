@@ -160,14 +160,7 @@ class Dts {
 					}
 					var n = Genjs.validJsIdent(f.cfName) ? f.cfName : "\"" + f.cfName + "\"";
 					var opt = core.Meta.has(core.Meta.Optional, f.cfMeta) ? "?" : "";
-					switch f.cfKind {
-						case Var(v) if (accessors && (v.vRead.match(AccCall) || v.vWrite.match(AccCall))):
-							if (v.vRead.match(AccCall)) out.push("get_" + f.cfName + opt + "(): " + sub(f.cfType));
-							if (v.vWrite.match(AccCall)) out.push("set_" + f.cfName + opt + "(v: " + sub(f.cfType) + "): " + sub(f.cfType));
-							if (!v.vRead.match(AccCall | AccNever | AccNo) || core.Meta.has(core.Meta.IsVar, f.cfMeta)) out.push(n + opt + ": " + sub(f.cfType));
-						case _:
-							out.push(n + opt + ": " + sub(f.cfType));
-					}
+					structureField(out, f, n, opt, scope, depth + 1);
 				}
 				"{" + out.join(", ") + "}";
 			case TAbstract({aPath: {pack: [], name: "Int" | "Float" | "UInt"}}, _): "number";
@@ -198,6 +191,19 @@ class Dts {
 			case TEnum(e, params):
 				var r = ref(TEnumDecl(e));
 				r == null ? "any" : r + (params.length == 0 ? "" : "<" + [for (p in params) sub(p)].join(", ") + ">");
+		}
+	}
+
+	// a structure's field's members (n: its key, opt: `?` where optional; depth: its types')
+	function structureField(out:Array<String>, f:TClassField, n:String, opt:String, scope:Array<String>, depth:Int) {
+		inline function sub(t) return type(t, scope, depth);
+		switch f.cfKind {
+			case Var(v) if (accessors && (v.vRead.match(AccCall) || v.vWrite.match(AccCall))):
+				if (v.vRead.match(AccCall)) out.push("get_" + f.cfName + opt + "(): " + sub(f.cfType));
+				if (v.vWrite.match(AccCall)) out.push("set_" + f.cfName + opt + "(v: " + sub(f.cfType) + "): " + sub(f.cfType));
+				if (!v.vRead.match(AccCall | AccNever | AccNo) || core.Meta.has(core.Meta.IsVar, f.cfMeta)) out.push(n + opt + ": " + sub(f.cfType));
+			case _:
+				out.push(n + opt + ": " + sub(f.cfType));
 		}
 	}
 

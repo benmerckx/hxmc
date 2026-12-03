@@ -89,8 +89,8 @@ class JsGenCheck {
 			var plain = build(name, '$OUT/$name/plain', []);
 			check('$name: plain', plain.ok, plain.out);
 			if (!plain.ok) continue;
-			// (no `require` in an ES module: the wrapped run is one)
-			var wrappable = src.indexOf("@:jsRequire") < 0;
+			// (no `require` in an ES module: the wrapped run is one; no `import` in a function)
+			var wrappable = src.indexOf("@:jsRequire") < 0 && src.indexOf("@:js.import") < 0;
 			for (v in [{tag: "es", args: ["-D", "hxmc.js=es"]}, {tag: "es-es5", args: ["-D", "hxmc.js=es", "-D", "js-es=5"]},
 				{tag: "es-min", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify"]},
 				{tag: "es-fields", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify", "-D", "hxmc.js.minify.fields"]},

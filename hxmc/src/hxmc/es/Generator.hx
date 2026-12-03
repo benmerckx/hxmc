@@ -137,8 +137,8 @@ abstract class Generator {
 	final localNames = new Map<String, Bool>();
 	// the interfaces the code takes as values (instanceof)
 	var interfaceValues = false;
-	// externs with @:jsRequire
-	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool}>();
+	// externs with @:jsRequire, and with @:js.import (esm: an `import`, in a bundle too)
+	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}>();
 	var mainCode:Array<St> = [];
 	final kids = new Map<TClass, Array<TClass>>();
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
@@ -209,26 +209,30 @@ abstract class Generator {
 		}
 	}
 
-	public static function generate(com:Gctx, options:Options) {
-		// (the runtime, js.Hx: no type of the output's, which no pass sees; the generator writes it as `$hx`, Runtime)
-		var runtime:Null<TClass> = null;
-		for (i in 0...com.types.length) switch com.types[i] {
+	// (writer: the generator a compiler of its own writes with; else the layout's)
+	public static function generate(com:Gctx, options:Options, ?writer:(Gctx, Options) -> Generator) {
+		// (the runtime, js.Hx, and the classes a compiler adds parts of `$hx` with: no types of the output's, which no pass
+		// sees; the generator writes them as `$hx`, Runtime)
+		var runtime:Array<TClass> = [];
+		var i = 0;
+		while (i < com.types.length) switch com.types[i] {
 			case TClassDecl(c) if (c.clPath.pack.length == 0 && c.clPath.name == "$hx"):
-				runtime = c;
+				runtime.push(c);
 				com.types.splice(i, 1);
-				break;
 			case _:
+				i++;
 		}
 		SuperFirst.run(com);
 		filters.ES6Ctors.rewriteCtors(com);
-		var c:Generator = switch options.layout {
+		var c:Generator = if (writer != null) writer(com, options) else switch options.layout {
 			case Bundled(b): new Bundler(com, options, b);
 			case Modules(Hot): new HotWriter(com, options);
 			case Modules(Ts): new TsWriter(com, options);
 			case Modules(Esm): new ModuleWriter(com, options);
 		}
-		c.runtimeClass = runtime;
-		c.runtime = new Runtime(runtime);
+		c.runtimeClass = runtime.length > 0 ? runtime[0] : null;
+		c.runtime = new Runtime(c.runtimeClass);
+		for (r in runtime.slice(1)) c.runtime.add(r);
 		inline function phase(name:String, f:Void->Void) {
 			var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", name]);
 			f();
@@ -329,7 +333,7 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ the types
 
-	function isRequire(c:TClass):Bool return hasClassFlag(c, CExtern) && Meta.has(Meta.JsRequire, c.clMeta);
+	function isRequire(c:TClass):Bool return hasClassFlag(c, CExtern) && (Meta.has(Meta.JsRequire, c.clMeta) || Meta.has(Meta.JsImport, c.clMeta));
 
 	// (modules) a @:jsRequire extern of no path that stands for the module's exports, not its default export: an enum
 	// abstract's values, or a class of statics only (`import * as`, as genes has it)
@@ -338,6 +342,28 @@ abstract class Generator {
 		case KNormal: !hasClassFlag(c, CInterface) && c.clSuper == null && c.clConstructor == null && c.clFields.length == 0
 			&& !Lambda.exists(c.clStatics, f -> Meta.has(Meta.SelfCall, f.cfMeta));
 		case _: false;
+	}
+
+	// an extern's @:js.import, as Genjs has it: `(@star m)` all of m's exports, `(@default m)` its default export, `(m)` the
+	// export of the extern's name, `(m, name)` that one; m a string, or a define's name, its value
+	function jsImport(c:TClass, s:Sym) {
+		var m = Meta.get(Meta.JsImport, c.clMeta);
+		function err():Dynamic return Error.abort("Unsupported @:js.import format", m.pos);
+		function module(e:Expr):String return switch e.expr {
+			case EConst(String(mod, _)): mod;
+			case EConst(Ident(d)):
+				core.Define.rawDefined(com.defines, d) ? compiler.Helper.unquote(core.Define.rawDefinedValue(com.defines, d))
+					: Error.abort("Define " + d + " with js library path is not specified", m.pos);
+			case _: err();
+		}
+		function flag(sm:MetadataEntry, name:String) return sm.exprs.length == 0 && (sm.meta : core.MetaList.StrictMeta).match(Custom(_ == name => true));
+		return switch m.exprs {
+			case [{expr: EMeta(sm, e)}] if (flag(sm, "star")): {sym: s, module: module(e), path: null, whole: true, esm: true};
+			case [{expr: EMeta(sm, e)}] if (flag(sm, "default")): {sym: s, module: module(e), path: "default", whole: false, esm: true};
+			case [e]: {sym: s, module: module(e), path: c.clPath.name, whole: false, esm: true};
+			case [e, {expr: EConst(String(name, _))}]: {sym: s, module: module(e), path: name, whole: false, esm: true};
+			case _: err();
+		}
 	}
 
 	function collect() {
@@ -355,13 +381,15 @@ abstract class Generator {
 			case _:
 		}
 		for (t in com.types) switch t {
+			case TClassDecl(c) if (isRequire(c) && Meta.has(Meta.JsImport, c.clMeta)):
+				requires.set(dot(c.clPath), jsImport(c, new Sym(SType(t), c.clPath.name)));
 			case TClassDecl(c) if (isRequire(c)):
 				var m = Meta.get(Meta.JsRequire, c.clMeta);
 				var p = c.clPath;
 				var s = new Sym(SType(t), p.name);
 				switch m.exprs {
-					case [{expr: EConst(String(mod, _))}]: requires.set(dot(p), {sym: s, module: mod, path: null, whole: wholeModule(c)});
-					case [{expr: EConst(String(mod, _))}, {expr: EConst(String(sub, _))}]: requires.set(dot(p), {sym: s, module: mod, path: sub, whole: false});
+					case [{expr: EConst(String(mod, _))}]: requires.set(dot(p), {sym: s, module: mod, path: null, whole: wholeModule(c), esm: false});
+					case [{expr: EConst(String(mod, _))}, {expr: EConst(String(sub, _))}]: requires.set(dot(p), {sym: s, module: mod, path: sub, whole: false, esm: false});
 					case _: Error.abort("Unsupported @:jsRequire format", m.pos);
 				}
 			// (an extern's `__init__`: run, as Genjs does)
@@ -640,6 +668,9 @@ abstract class Generator {
 		}
 		current = was;
 	}
+
+	// a lowering of code (r: what it resolves its bindings by)
+	function newLower(r:hxmc.es.Lower.Resolve):Lower return new Lower(com, r);
 
 	// lowered now, in the file being assembled (`current`); its locals' names taken (`locals`)
 	function lowerNow<R>(f:Lower->R, locals = false):R {

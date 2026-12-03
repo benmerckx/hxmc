@@ -55,7 +55,7 @@ class Lowering implements Lower.Resolve {
 		this.run = run;
 	}
 
-	public function lower():Lower return new Lower(gen.com, this);
+	public function lower():Lower return gen.newLower(this);
 
 	// a Lower is done: its locals' names are taken
 	public function done(l:Lower) uses.push(ULocals(l.localNames(), file));

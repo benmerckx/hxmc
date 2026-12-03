@@ -61,7 +61,7 @@ import js.lib.Symbol;
 		if (Syntax.typeof(o) != "object" && Syntax.typeof(o) != "function") return m.bind(o);
 		var cache:js.lib.Map<Dynamic, Dynamic> = Syntax.code("Object.hasOwn({0}, {1})", o, Hx.closures) ? Hx.get(o, Hx.closures) : Syntax.code("({0}[{1}] = new Map())", o, Hx.closures);
 		var f:Dynamic = cache.get(m);
-		if (Syntax.strictEq(f, js.Lib.undefined)) cache.set(m, f = m.bind(o));
+		if (Syntax.strictEq(f, Syntax.code("undefined"))) cache.set(m, f = m.bind(o));
 		return f;
 	}
 
