@@ -18,8 +18,7 @@ class Loader {
 			trace(v);
 			// (only a split build loads files, and es-modules not through js.Bundle.import: its splits are `import()`s, of
 			// modules, here none: Lazy is the caller's)
-			var mode = haxe.macro.Compiler.getDefine("hxmc.js");
-			var split = mode != null && mode != "es-modules";
+			var split = haxe.macro.Compiler.getDefine("js.mode") == "bundled";
 			trace("loads through js.Bundle.import: " + ((calls == 2) == split));
 		});
 	}

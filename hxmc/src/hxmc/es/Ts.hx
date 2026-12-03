@@ -4,34 +4,28 @@ import core.TType;
 import core.TFunctions.*;
 import hxmc.es.Es;
 
-// TypeScript's types as the printer writes them (Printer.types): Haxe's types in TypeScript's syntax (Dts's
-// mapping), a type's name as link has it in the file (`ref`, which notes the import it needs; null: `any`), the
-// type parameters in scope.
+// How the printer writes TypeScript types. The type mapping itself is in Dts. `ref` gives a type's name in the
+// current file and records the import it needs (null means `any`).
 interface Types {
 	var scope:Array<String>;
 	function type(t:T):String;
-	// `<T extends C>`
 	function params(ps:TypeParams):String;
-	// a function type's `(a: A, b?: B): R`
 	function signature(t:T):String;
 	function interfaceDecl(c:TClass, name:String, indent:String):String;
-	// an enum's declaration (`$hx.declareEnum`'s type argument: its constructors, as Haxe declares them), and what follows the
-	// value: its type (the union of its constructors'), its constructors' types (what a match on `x[index]` narrows to)
+	// `decl` is the type argument for `$hx.declareEnum`. `after` is the enum's union type and one interface per
+	// constructor, which a switch on `x[index]` narrows to.
 	function enumTypes(en:TEnum, name:String, index:String, indent:String, exported:Bool):{decl:String, after:String};
 }
 
 class Ts implements Types {
 	final ref:ModuleType->Null<String>;
-	// (a structure's property: its accessor methods, as the code reads it)
 	final dts:Dts;
-	// Haxe's `EnumValue`'s name (the runtime's, imported)
 	final enumValue:Void->String;
-	// (the properties JavaScript has as accessors: an interface declares them, not their accessor methods)
+	// Properties emitted as JS accessors. Interfaces declare the property, not the get_/set_ methods.
 	final props:Null<Properties>;
 
 	public var scope:Array<String> = [];
 
-	// (dts: the types' mapping, else Dts's)
 	public function new(ref, enumValue, ?props, ?dts:Dts) {
 		this.ref = ref;
 		this.dts = dts ?? new Dts(ref, true);
@@ -48,7 +42,6 @@ class Ts implements Types {
 		case _: "(...args: any[]): any";
 	}
 
-	// its members, those of the interfaces it extends theirs (TypeScript's `extends`)
 	public function interfaceDecl(c:TClass, name:String, indent:String):String {
 		var b = new StringBuf();
 		var own = [for (p in c.clParams) p.ttpName];
@@ -65,9 +58,8 @@ class Ts implements Types {
 			var n = validIdent(f.cfName) ? f.cfName : Printer.quote(f.cfName);
 			var opt = core.Meta.has(core.Meta.Optional, f.cfMeta) ? "?" : "";
 			switch [f.cfKind, follow(f.cfType)] {
-				// (a property: its accessors, `get n(): T` where it reads, `set n(v: T)` where it writes (a getter alone: TypeScript's
-				// `readonly`), which tell it from a variable to what reads the output back; an optional one as a variable: an
-				// accessor is not optional)
+				// Properties are declared as `get n(): T` / `set n(v: T)` so readers of the output can tell them from
+				// variables. Optional ones stay variables because TypeScript accessors cannot be optional.
 				case [Var(v), _] if (isPhysicalField(f) || (props != null && !props.unchanged(f))):
 					if (opt == "" && (v.vRead.match(AccCall) || v.vWrite.match(AccCall))) {
 						if (v.vRead.match(AccCall | AccNormal)) b.add(indent + "\tget " + n + "(): " + type(f.cfType) + ";\n");
@@ -89,15 +81,14 @@ class Ts implements Types {
 		return b.toString();
 	}
 
-	// an accessor method the output has as a JS accessor, which its property declares
 	function jsAccessor(f:TClassField):Bool {
 		var fam = props == null ? null : props.familyOf(f);
 		return fam != null && !fam.keeps(fam.isGetter(f));
 	}
 
-	// (docs/js.md, Enums) A constructor's interface has the enum's type parameters and those of its own the
-	// result doesn't fix (`If<T>(…):Expr<T>`: the enum's `T`). A result of other arguments (a GADT's
-	// `IntLit(i:Int):Expr<Int>`) is in the union where the enum's arguments match it.
+	// See "Enums" in docs/js.md. A constructor's interface takes the enum's type parameters plus any of its own
+	// that the result type does not fix. GADT constructors like `IntLit(i:Int):Expr<Int>` appear in the union
+	// only when the enum's arguments match.
 	public function enumTypes(en:TEnum, name:String, index:String, indent:String, exported:Bool):{decl:String, after:String} {
 		var outer = scope;
 		var eps = en.eParams.toArray();
@@ -110,8 +101,7 @@ class Ts implements Types {
 		}
 		function fieldKey(n:String) return validIdent(n) ? n : Printer.quote(n);
 		var ifaces = [];
-		// (the declaration's members: a nullary constructor's value (`value`: of a generic enum, not a GADT's
-		// constructor), the others' construct signatures)
+		// `value` marks a nullary constructor of a generic enum that is not GADT-constrained.
 		var members:Array<{key:String, text:String, value:Bool}> = [];
 		for (n in names) {
 			var f = en.eConstrs.find(n);
@@ -121,7 +111,6 @@ class Ts implements Types {
 				case _: null;
 			}
 			var ret = sig == null ? f.efType : sig.ret;
-			// (its own parameters the result fixes, the enum's arguments it requires)
 			var fixedOwn:Array<TypedTypeParam> = [];
 			var fixedTo:Array<T> = [];
 			var conds:Array<{i:Int, t:T}> = [];
@@ -147,7 +136,7 @@ class Ts implements Types {
 				var tps = eps.concat([for (p in own) if (!enumNames.contains(p.ttpName)) p]);
 				scope = outer.concat([for (p in tps) p.ttpName]);
 				var s = "(" + dts.args(sig, scope) + ") => " + type(ret);
-				// (but the enum's a GADT's constructor doesn't name)
+				// Drop enum parameters a GADT constructor does not use.
 				tps = [for (p in tps) if (new EReg("\\b" + p.ttpName + "\\b", "").match(s)) p];
 				members.push({key: fieldKey(n), text: "new " + params(haxe.ds.Vector.fromArrayCopy(tps)) + s, value: false});
 			}
@@ -168,8 +157,7 @@ class Ts implements Types {
 			});
 		}
 		scope = outer;
-		// (an interface's name: the constructor's, but where a type its fields name would mean it instead; none: `null`, an
-		// empty enum's only value)
+		// Rename an interface if its name would shadow a type its fields use. An empty enum's type is `null`.
 		var words = new Map<String, Bool>();
 		for (i in ifaces) for (f in i.fields) ~/[A-Za-z_$][A-Za-z0-9_$]*/g.map(f.type, r -> {
 			words.set(r.matched(0), true);
@@ -190,8 +178,8 @@ class Ts implements Types {
 		}];
 		var decl = new StringBuf();
 		decl.add("{\n");
-		// (a generic enum's nullary value: of its `any` arguments, but where the enum's a GADT's, of its members that aren't
-		// conditional: the union's `[Q] extends [E]` of `any` is both, which generic code's `Step<Item, Q>` doesn't take)
+		// For a GADT, a nullary value is typed as the union of the unconditional members only. With `any` arguments
+		// a `[Q] extends [E]` condition resolves to both branches, which generic code like `Step<Item, Q>` rejects.
 		var plain = [for (i in ifaces) if (i.cond == null) name + "." + i.ctor + "<" + [for (_ in 0...i.arity) "any"].join(", ") + ">"];
 		var gadt = Lambda.exists(ifaces, i -> i.cond != null);
 		for (m in members)

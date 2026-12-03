@@ -24,10 +24,9 @@ package js;
 
 import js.Syntax; // import it here so it's always available in the compiler
 
-// hxmc: upstream's std/js/Boot.hx for -D hxmc.js=es. Reflection's data is on the classes, under the runtime's
-// symbols (`$hx.name`, `$hx.interfaces`, `$hx.properties`, `$hx.staticProperties`); a class's super class is its
-// prototype, an object's class its constructor; an interface's value checks `instanceof` itself; an enum is
-// an object of its constructors ($hx.declareEnum), a value an instance of one, which knows its enum.
+// hxmc: upstream's std/js/Boot.hx, changed for hxmc's ES output. Reflection data lives on the classes under
+// `$hx` symbols. The super class is the prototype. Interfaces handle `instanceof` themselves. An enum is an
+// object of constructor classes ($hx.declareEnum).
 @:dox(hide)
 class Boot {
 	@:noCompletion public static function __meta(c:Dynamic):Dynamic {
@@ -66,12 +65,11 @@ class Boot {
 		return js.Syntax.instanceof(o, js.Hx.EnumValue);
 	}
 
-	// a value's enum (on its constructor's prototype)
 	@:noCompletion public static function __enumOf(o:Dynamic):Dynamic {
 		return __isEnumValue(o) ? js.Hx.get(o, js.Hx.enumOf) : null;
 	}
 
-	// (a `class`: its prototype read-only, where a function's, an enum constructor's too, is writable, and an arrow has none)
+	// Only `class` has a read-only prototype. Plain functions and enum constructors have a writable one.
 	@:noCompletion public static function __isClass(o:Dynamic):Bool {
 		if (js.Syntax.typeof(o) != "function")
 			return false;
@@ -87,7 +85,6 @@ class Boot {
 		return __isInterface(o);
 	}
 
-	// (an enum: an object of its constructors, which lists them)
 	static inline function isEnum(e:Dynamic):Bool {
 		return e != null && js.Syntax.typeof(e) == "object" && js.Hx.own(e, js.Hx.constructs) != null;
 	}
@@ -98,7 +95,7 @@ class Boot {
 		} else if (Std.isOfType(o, Array)) {
 			return Array;
 		} else {
-			// (not an object's own `constructor`, nor a structure's or Math's and JSON's Object)
+			// Structures and Math/JSON have Object as constructor, which is not a Haxe class.
 			if (__isEnumValue(o))
 				return null;
 			var cl:Dynamic = o.constructor;
@@ -113,7 +110,6 @@ class Boot {
 				return "null";
 			if (s.length >= 5)
 				return "<...>"; // too much deep recursion
-			// (a class too `<function>`)
 			var t = js.Syntax.typeof(o);
 			switch (t) {
 				case "object":
@@ -204,7 +200,6 @@ class Boot {
 		}
 	}
 
-	// (an interface's value checks `instanceof` itself)
 	static inline function __downcastCheck(o:Dynamic, cl:Class<Dynamic>):Bool {
 		return js.Syntax.instanceof(o, cl);
 	}

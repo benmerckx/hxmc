@@ -6,21 +6,20 @@ import core.TType;
 
 using StringTools;
 
-// The runtime: `$hx`, of js.Hx's fields (hxmc-es/js/Hx.hx) only those the program uses, with those they use: what
-// they read of Hx, and what their `@:needs` names (what untyped code reads). A field is written under its name, or its
-// `@:key`'s.
+// Builds the `$hx` runtime object from js.Hx (hxmc-es/js/Hx.hx). Only the fields the program uses are emitted, plus
+// the fields those read. `@:needs` lists extra dependencies that untyped code hides. `@:key` renames a field.
 class Runtime {
 	static final NEEDS = Meta.Custom(":needs");
 	static final KEY = Meta.Custom(":key");
 
-	// Hx's fields, in its order (its inline functions too: those code calls where they are not inlined, -D no-inline)
+	// Includes inline functions, since code calls them when they are not inlined (-D no-inline).
 	final parts:Array<{name:String, key:String, field:TClassField, needs:Array<String>}> = [];
 
 	public function new(hx:Null<TClass>) {
 		if (hx != null) add(hx);
 	}
 
-	// a class's fields, `$hx`'s too (after Hx's: a runtime's own)
+	// Also called after Hx for a runtime's own extra class.
 	public function add(hx:TClass) {
 		for (f in hx.clStatics) {
 			var needs = [];
@@ -46,7 +45,6 @@ class Runtime {
 		}
 	}
 
-	// what `uses` needs, with what those need
 	public function closure(uses:Map<String, Bool>):Map<String, Bool> {
 		var out = new Map<String, Bool>();
 		function add(n:String) {
@@ -60,8 +58,8 @@ class Runtime {
 		return out;
 	}
 
-	// `const $hx = { ... };` with the parts used; `type` resolves `{Name}`; `values`: a part's value, where the output has it
-	// (the splits' files, where they are); `print`: a field's value (Generator.runtimeField); `tight`: minified
+	// `type` resolves `{Name}` placeholders. `values` holds parts whose code already sits elsewhere (split files).
+	// `tight` means minified.
 	public function source(uses:Map<String, Bool>, type:String->String, ?values:Map<String, String>, print:TClassField->String,
 			tight:Bool):String {
 		var all = closure(uses);

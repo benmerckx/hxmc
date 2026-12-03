@@ -8,8 +8,8 @@ import hxmc.es.Generator;
 
 using StringTools;
 
-// the splits in the output (Splits decides what they hold): a split's call, as the file it is printed in loads it (modules:
-// the modules its code needs, `import()`, and the bindings it takes of them), and the runtime's table of the splits' files
+// Prints how a split is loaded. In modules mode, a split's call `import()`s the modules its code needs. Also prints the
+// runtime's table of split files. Splits decides what each split holds.
 @:access(hxmc.es.Generator)
 class SplitImports {
 	final gen:Generator;
@@ -18,11 +18,10 @@ class SplitImports {
 		this.gen = gen;
 	}
 
-	// (modules) the file of a split's code, which is lowered where it is called: what it uses that file's needs, not the
-	// caller's; what it uses of the runtime, the caller's, which imports it as it always does (replay)
+	// A split's code is lowered at its call site, but its needs are recorded on the split's own file, not the caller's.
+	// Runtime names are the exception: the caller imports those as usual.
 	public function fileOfSplit(s:SplitPoint):Int return Lambda.find(gen.files, x -> gen.isSplit(x) && x.chunk == s.chunk).id;
 
-	// the files files reach through what they import
 	function reach(roots:Array<Int>):Map<Int, Bool> {
 		var seen = new Map<Int, Bool>();
 		var stack = roots.copy();
@@ -35,10 +34,9 @@ class SplitImports {
 		return seen;
 	}
 
-	// (modules) a split's call, printed in file `from`: the modules its code needs (`import()`, of their paths as
-	// the file has them) and the bindings of them its code uses, that file does not have (`[{ A, B }, , { C }]`); the
-	// modules of the split's types nothing of those imports, for what they run. In order, one after the other, where two
-	// are of a cycle (which one runs first decides which defines its classes first); at once otherwise
+	// Returns the load expression for a split called from file `current`, and the destructuring pattern for the
+	// bindings it needs (`[{ A, B }, , { C }]`). Modules are loaded all at once, unless two of them form a cycle. Then
+	// they load one after the other, because whichever runs first defines its classes first.
 	public function splitImport(current:Int, id:Int):{load:String, pattern:String} {
 		var f = gen.files[id], caller = gen.files[current];
 		var names = new Map<Int, Array<Sym>>();
@@ -47,7 +45,7 @@ class SplitImports {
 			if (l == null) names.set(from, l = []);
 			l.push(s);
 		}
-		// (what has run when a split runs: what the entry imports, what the calling module does)
+		// When the split runs, the entry and the calling module have already run, with all they import.
 		var before = reach([0, current]);
 		var list = [for (k in names.keys()) k];
 		list.sort((a, b) -> a - b);
@@ -61,8 +59,8 @@ class SplitImports {
 			}
 		}
 		if (list.length == 0) return {load: "Promise.resolve()", pattern: ""};
-		// (those that have run: only their bindings, at once; the others in the order the entry's are in, first the modules
-		// of the classes that would run before their super classes', until none does)
+		// Modules that already ran only provide bindings. The others are ordered so that no class runs before its super
+		// class. Modules that would run too early move to the front until none are left.
 		var ran = list.filter(i -> before.exists(i));
 		var fresh = list.filter(i -> !before.exists(i));
 		var fixes:Array<Int> = [];
@@ -76,13 +74,12 @@ class SplitImports {
 			if (!added) break;
 		}
 		fresh = fixes.concat(fresh.filter(i -> !fixes.contains(i)));
-		// (one after the other where two are of a cycle, which one runs first deciding which defines its classes first)
 		var chain = fixes.length > 0;
 		var reaches = [for (i in fresh) i => reach([i])];
 		for (a in fresh) for (b in fresh) if (a != b && reaches[a].exists(b) && reaches[b].exists(a)) chain = true;
 		var comma = "," + sp(" ");
 		var arrow = sp(" ") + "=>" + sp(" ");
-		// (`[{ A, B }, , { C }]`: a module of none of them a hole; one the file names otherwise `{ A: A$1 }`)
+		// A module with no bindings is a hole. An aliased binding is `{ A: A$1 }`.
 		function partsOf(l:Array<Int>):Array<String> return [for (i in l) {
 			var n = names.get(i);
 			if (n == null) "" else {
@@ -104,7 +101,7 @@ class SplitImports {
 			var all = ran.concat(fresh);
 			return {load: "Promise.all([" + [for (i in all) imp(i)].join(comma) + "])", pattern: pattern(partsOf(all))};
 		}
-		// (`import(a).then((m0) => import(b).then((m1) => [m0, m1]))`, beside those that have run)
+		// `import(a).then((m0) => import(b).then((m1) => [m0, m1]))`
 		var ms = [for (k in 0...fresh.length) "m" + k];
 		var seq = "[" + ms.join(comma) + "]" + (gen.typed ? " as const" : "");
 		var k = fresh.length;
@@ -116,8 +113,7 @@ class SplitImports {
 		};
 	}
 
-	// (modules) the files of the classes whose super class's file has not run when theirs does, importing order's one
-	// after the other, where before's have run
+	// Files that would define a class before its super class's file has run, if `order` were imported in sequence.
 	function lateIn(order:Array<Int>, before:Map<Int, Bool>):Array<Int> {
 		var done = [for (k => v in before) k => v];
 		var fin = new Map<Int, Int>(), n = 0;
@@ -144,7 +140,7 @@ class SplitImports {
 
 	inline function sp(s:String):String return gen.tight ? "" : s;
 
-	// the splits, in the order of the runtime's table; their keys in it: their names, their numbers (minified)
+	// Splits are keyed by name in the runtime's table, or by index when minified.
 	function splitList():Array<OutFile> return [for (f in gen.files) if (gen.isSplit(f)) f];
 
 	public function nameSplitKeys() {
@@ -155,7 +151,7 @@ class SplitImports {
 		}
 	}
 
-	// the runtime's table of the splits' files (without `.js`, which `load` adds): an object by name, an array (minified)
+	// File names are stored without `.js`, which `load` adds.
 	public function splitTable(file:OutFile->String):String {
 		var l = splitList();
 		inline function f(o:OutFile) return ex(EStr(StringTools.endsWith(file(o), ".js") ? file(o).substr(0, file(o).length - 3) : file(o)));

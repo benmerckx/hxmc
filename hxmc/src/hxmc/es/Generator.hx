@@ -18,31 +18,29 @@ import hxmc.es.StaticsPlacement;
 
 using StringTools;
 
-// a type the output has a value of, in the order of initialization (Haxe's: com.types)
+// A type that has a value in the output. Items keep Haxe's initialization order (com.types).
 class Item {
 	public final t:ModuleType;
 	public final index:Int;
 	public final sym:Sym;
 	public final path:String;
-	// the file it is in (0: main, else a split's: Splits)
+	// output file index; 0 is the main file
 	public var file = 0;
-	// a class's statics with a value (not methods), in source order
+	// statics with a value (not methods), in source order
 	public final statics:Array<TClassField> = [];
-	// where each static goes: its class's body (true) or after every class of its file (false)
+	// true if the static goes in the class body, false if it is assigned after the file's classes
 	public final inBody = new Map<TClassField, Bool>();
-	// (modules) those not in the body assigned after its file's classes (the others lazy)
+	// modules: a static outside the body is either assigned at the end of the file or made lazy
 	public final atEnd = new Map<TClassField, Bool>();
-	// (modules) the others, lazy
 	public final lazy = new Map<TClassField, Bool>();
 	public var initInBody = true;
-	// (modules) its `__init__` runs in the entry
+	// modules: its `__init__` runs in the entry module
 	public var initLate = false;
-	// its code, lowered (Lowering): a class's declaration, its statics' values, its `__init__`'s, its module's functions
 	public var decl:Null<ClassDecl> = null;
 	public final values = new Map<TClassField, Ex>();
 	public var init:Null<Array<St>> = null;
 	public final fns = new Map<TClassField, Fn>();
-	// (a class) the field of each of its declaration's members that is a method's (Properties)
+	// parallel to decl's members: the field each one came from, if any (for Properties)
 	public final memberFields:Array<Null<TClassField>> = [];
 
 	public function new(t, index, sym, path) {
@@ -60,7 +58,7 @@ class Item {
 	}
 }
 
-// (TypeScript) what code names as types: other files' bindings (by their files), the runtime's `EnumValue`
+// TypeScript: what code names as types. `needs` maps other files' bindings to their file.
 class TypeNames {
 	public final needs = new Map<Sym, Int>();
 	public var enumValue = false;
@@ -73,24 +71,21 @@ class TypeNames {
 	}
 }
 
-// an output file: main, or a split's (its Splits.Chunk)
 class OutFile {
 	public final id:Int;
 	public final chunk:Splits.Chunk;
 	public final items:Array<Item> = [];
-	// the bindings of other files it uses (by the files they are in)
+	// bindings from other files it uses, mapped to their file
 	public final needs = new Map<Sym, Int>();
-	// (TypeScript) what its code names as types (those of other files it does not use as values: imported as types)
+	// TypeScript: bindings it only names as types get type-only imports
 	public final names = new TypeNames();
-	// its split initializers, in the order of their indexes
 	public final inits:Array<Fn> = [];
 	public var file:Null<String>;
-	// (modules: its path in the output, the files it imports in their order)
+	// modules: its output path, and the files it imports in order
 	public var path:Null<String>;
 	public var deps:Array<Int> = [];
-	// the source map of its text (Generator.newMaps)
 	public var smap:Null<SourceMap> = null;
-	// (modules) the names it has for the bindings it imports where its own are theirs; the names it has (ModuleWriter.aliases)
+	// modules: local names for imports that clash with its own names (ModuleWriter.aliases)
 	public final alias = new Map<Sym, String>();
 	public var taken:Null<Map<String, Bool>> = null;
 
@@ -100,22 +95,12 @@ class OutFile {
 	}
 }
 
-// hxmc's JavaScript generator (docs/js.md), beside the port's (Genjs), for a program compiled with --js and
-// -D hxmc.js=<mode> (Options):
-//   es          a main file, and a file per split point (js.Bundle.split, hxmc/portable/js/Bundle.hx), loaded when the
-//               split is called (Bundler)
-//   es-modules  an ES module per Haxe module (ModuleWriter; -D hxmc.js.hot: HotWriter)
-// in JavaScript, or TypeScript with an output named `.ts` (TsWriter). A generator a macro sets
-// (haxe.macro.Compiler.setCustomJSGenerator) comes after, and replaces it.
+// hxmc's JavaScript generator, beside the port's Genjs. Options decides when it runs; docs/js.md describes the
+// output. A generator set by a macro (setCustomJSGenerator) still replaces it.
 //
-// What every output has is here: the types collected, their code lowered (Lower, in parallel), what it uses replayed,
-// each file's declarations assembled (body) and printed. The layout decides which file a type is in, the names, and
-// what is written; TypeScript adds its types and casts.
-//
-// Classes are classes with their statics in their bodies, where the code that initializes them can run there (the
-// types it reaches are declared and initialized before); the others, and the `__init__`s that cannot run in a
-// `static {}` block, run after every type of the file is declared, in Haxe's order (docs/js.md,
-// Classes).
+// This class holds what all layouts share: collect the types, lower their code in parallel, replay what each
+// lowering used, then assemble and print each file. The subclasses (Bundler, ModuleWriter, HotWriter, TsWriter)
+// decide which file a type goes in, the names, and what gets written.
 abstract class Generator {
 	final com:Gctx;
 	final splits:Splits;
@@ -123,38 +108,30 @@ abstract class Generator {
 	final items:Array<Item> = [];
 	final byPath = new Map<String, Item>();
 	final byFlat = new Map<String, Item>();
-	// the externs with an `__init__`, and its code
 	final externInits:Array<TClass> = [];
 	final externInitCode = new Map<TClass, Array<St>>();
 	final moduleFields = new Map<String, Sym>();
 	final moduleFieldOwner = new Map<String, Item>();
 	final globals = new Map<String, Sym>();
 	final rtUsed = new Map<String, Bool>();
-	// the files that use the runtime
 	final rtFiles = new Map<Int, Bool>();
 	final refs = new Map<String, Bool>();
 	final rawWords = new Map<String, Bool>();
 	final localNames = new Map<String, Bool>();
-	// the interfaces the code takes as values (instanceof)
+	// whether code uses an interface as a value (instanceof)
 	var interfaceValues = false;
-	// externs with @:jsRequire, and with @:js.import (esm: an `import`, in a bundle too)
+	// externs with @:jsRequire or @:js.import. `esm` means an `import` statement, even in a bundle.
 	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}>();
 	var mainCode:Array<St> = [];
 	final kids = new Map<TClass, Array<TClass>>();
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
 	// the file being lowered
 	var current = 0;
-	// what the generator is asked to do (Options)
 	final options:Options;
-	// the layout: bundled (-D hxmc.js=es), or modules (-D hxmc.js=es-modules); one of them
-	// TypeScript's output (an output named `.ts`, es-modules: TsWriter)
 	final typed:Bool;
 	final ext:String;
-	// where the statics go (StaticsPlacement)
 	final placement:StaticsPlacement;
-	// the properties as accessors (Accessors)
 	final accessors:Accessors;
-	// the splits' loading (SplitImports)
 	final splitImports:SplitImports;
 
 	public function new(com:Gctx, options:Options) {
@@ -174,14 +151,14 @@ abstract class Generator {
 		stdPaths = [for (p in com.classPaths.filter(p -> p.isStdPath() || p.scope == StdTarget)) core.Path.getFullPath(p.path)];
 	}
 
-	// the std's modules the generator has its own of (hxmc-es: js.Boot, Type, Reflect, Std), before the std's: beside
-	// js.Bundle (hxmc/portable, MkStd's hxmc-portable), as the std has js/ and js/_std/
+	// Puts hxmc-es (our own js.Boot, Type, Reflect, Std) ahead of the std. It sits beside js/Bundle.hx in
+	// hxmc/portable, much like the std's js/ and js/_std/.
 	static function overrideStd(com:context.Common.CommonContext) {
 		var base = null;
 		com.classPaths.iter(cp -> if (base == null && cp.path != "" && sys.FileSystem.exists(haxe.io.Path.addTrailingSlash(cp.path) + "js/Bundle.hx"))
 			base = haxe.io.Path.addTrailingSlash(cp.path) + "hxmc-es/");
 		if (base == null || !sys.FileSystem.exists(base))
-			core.Error.abort("hxmc.js: hxmc's std for JavaScript (hxmc-es beside js/Bundle.hx) is not on the class path", core.Globals.nullPos);
+			core.Error.abort("js.mode: hxmc's std for JavaScript (hxmc-es beside js/Bundle.hx) is not on the class path", core.Globals.nullPos);
 		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base + "_std/", StdTarget));
 		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base, StdTarget));
 	}
@@ -193,26 +170,27 @@ abstract class Generator {
 			if (!com.platform.match(Js)) return;
 			var options = Options.parse(com.defines, com.file, com.debug);
 			if (options == null) return;
-			// (the std's `#if (js_es >= 6)` code, before typing)
+			// an output named .ts implies js.mode=modules; define it so `#if js.mode` sees it
+			if (!core.Define.rawDefined(com.defines, "js.mode")) core.Define.rawDefineValue(com.defines, "js.mode", "modules");
+			// before typing, so the std takes its `#if (js_es >= 6)` branches
 			if (generators.Gctx.getEsVersion(com.defines) < 6)
 				context.Common.defineValue(com, core.Define.JsEs, "6");
 			overrideStd(com);
-			// (the runtime, which the generator writes as `$hx`: Runtime)
+			// js.Hx is the runtime, written out as `$hx` (Runtime)
 			actx.classes.push({pack: ["js"], name: "Hx"});
-			// (-D hxmc.js.hot: the running program's side of a patch, which its classes' constructors and its patches call)
+			// hot mode: js.Hot is the running program's side of a patch
 			if (options.layout.match(Modules(Hot))) actx.classes.push({pack: ["js"], name: "Hot"});
-			// (an enum is a class)
+			// enum values are always objects, never arrays
 			core.Define.rawUndefine(com.defines, "js_enums_as_arrays");
-			// (TypeScript: the enum abstracts' values, as typing left them, before DCE removes the fields it inlined)
+			// TypeScript: record enum abstract values before DCE removes the inlined fields
 			com.callbacks.addAfterTyping(types -> Casts.recordEnums(types));
 			com.jsGen = () -> Generator.generate(context.Common.toGctx(com), options);
 		}
 	}
 
-	// (writer: the generator a compiler of its own writes with; else the layout's)
+	// `writer` lets another compiler use its own Generator subclass
 	public static function generate(com:Gctx, options:Options, ?writer:(Gctx, Options) -> Generator) {
-		// (the runtime, js.Hx, and the classes a compiler adds parts of `$hx` with: no types of the output's, which no pass
-		// sees; the generator writes them as `$hx`, Runtime)
+		// Take the `$hx` runtime classes out of com.types so no later pass treats them as output types. Runtime writes them.
 		var runtime:Array<TClass> = [];
 		var i = 0;
 		while (i < com.types.length) switch com.types[i] {
@@ -247,96 +225,89 @@ abstract class Generator {
 		phase("write", () -> c.write());
 	}
 
-	// ------------------------------------------------------------------ the layout's: what Bundler, ModuleWriter (and
-	// HotWriter, TsWriter) do differently
+	// ------------------------------------------------------------------ layout hooks (Bundler, ModuleWriter, HotWriter)
 
 	abstract function newPlacement():StaticsPlacement;
 
-	// the file of a type (m: its module)
 	abstract function itemFile(t:ModuleType, m:ModuleDef):Int;
 
-	// the names of the types, the requires' and the layout's own bindings (`named`: those untyped code names)
+	// names the types, requires and layout bindings. `named` holds items that untyped code already named.
 	abstract function layoutNames(taken:Map<String, Bool>, named:Map<Int, Bool>, pick:(Sym, String, Map<String, Bool>) -> Void):Void;
 
 	abstract function writeFiles():Void;
 
-	// (the bundle: a split's initializers, functions of their captures, in its file; modules: none, its code is where it
-	// is called, splitsInline)
+	// bundled: each split's initializers, as functions of their captures. Modules lower split code at the call instead.
 	function splitInits(unit:(Int, Lowering->Void)->Void) {}
 
 	function splitsInline():Bool return true;
 
-	// the names no binding takes (the bundle: its code's locals', the runtime's globals)
+	// names no binding may take (bundled: locals and the runtime's globals)
 	function reserveNames(taken:Map<String, Bool>) {}
 
-	// (the bundle's names: a binding used, a scope entered, a binding declared in it)
+	// hooks for the bundle's name allocation
 	function used(s:Sym) {}
 
 	function enterScope() {}
 
 	function declare(s:Sym) {}
 
-	// whether loading file f matters (modules: a file of no value is imported for its types only)
+	// modules: a file with no values is imported for its types only
 	function hasValue(f:OutFile):Bool return true;
 
-	// a printer of file f's code (`names`: what a part of it names, TsWriter)
+	// `names` collects what this part of the file names as types (TsWriter)
 	function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {}
 
-	// what untyped code declares at its top level, made global
+	// top-level declarations of untyped code, made global
 	function globalized(init:Array<St>):Array<St> return [];
 
-	// (an item's declaration, as written in its file: `pieces`, its class, object or enum)
+	// called with the statements written for an item, and its class, object or enum
 	function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
 
-	// a class's declaration as its file has it
 	function writtenClass(item:Item, cls:ClassDecl):ClassDecl return cls;
 
-	// (a module's fields, before their declarations: what else the file has of them, `deferredStatics`)
+	// called before a module's fields are declared; may add to `deferredStatics`
 	function beforeModuleFields(item:Item, c:TClass, deferredStatics:Array<St>) {}
 
-	// (modules) a static its module cannot initialize as it runs
+	// modules: a static that cannot be initialized while its module loads
 	function lazy(item:Item, f:TClassField, v:Ex):Array<Member> return [];
 
-	// ------------------------------------------------------------------ what TypeScript's output adds (TsWriter)
+	// ------------------------------------------------------------------ TypeScript hooks (TsWriter)
 
-	// the binding of an enum value's index's key (null: the runtime's)
+	// binding for the enum index key; null means the runtime's
 	function enumIndex():Null<Sym> return null;
 
-	// (a split's code done: what it uses, imported by the caller too)
+	// a split's code is done; the caller imports what it used too
 	function splitDone(split:Int, caller:Int) {}
 
-	// the names of the layout's own bindings, apart from the program's
 	function ownNames(pick:(Sym, String) -> Void) {}
 
-	// a method's, a constructor's, an abstract's method's function
 	function method(f:TClassField, l:Fn) {}
 
 	function constructor(c:TClass, l:Fn) {}
 
 	function staticMethod(c:TClass, f:TClassField, l:Fn) {}
 
-	// a class's members declared beside its code
+	// members that are only declared, such as variables and abstract methods
 	function declarations(c:TClass, member:(Member, ?TClassField) -> Void) {}
 
-	// a static variable of no value in the class (null: none)
 	function staticDeclaration(c:TClass, f:TClassField):Null<Member> return null;
 
-	// a class's static assigned from outside it: what is assigned, and its value
+	// lets TypeScript adjust a static assigned from outside its class
 	function staticAssigned(item:Item, c:TClass, f:TClassField, target:Ex, value:Ex):{target:Ex, value:Ex}
 		return {target: target, value: value};
 
-	// an enum abstract's values, by name, its object has as they are
+	// enum abstract values the object keeps as constants, by name
 	function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> return new Map();
 
-	// what a file has first
+	// type declarations at the top of a file
 	function fileTypes(file:OutFile, body:Array<St>) {}
 
 	// ------------------------------------------------------------------ the types
 
 	function isRequire(c:TClass):Bool return hasClassFlag(c, CExtern) && (Meta.has(Meta.JsRequire, c.clMeta) || Meta.has(Meta.JsImport, c.clMeta));
 
-	// (modules) a @:jsRequire extern of no path that stands for the module's exports, not its default export: an enum
-	// abstract's values, or a class of statics only (`import * as`, as genes has it)
+	// A @:jsRequire extern without a path that stands for the whole module (`import * as`, as in genes): an enum
+	// abstract, or a class with only statics.
 	static function wholeModule(c:TClass):Bool return switch c.clKind {
 		case KAbstractImpl(a): Meta.has(Meta.Enum, a.aMeta);
 		case KNormal: !hasClassFlag(c, CInterface) && c.clSuper == null && c.clConstructor == null && c.clFields.length == 0
@@ -344,8 +315,8 @@ abstract class Generator {
 		case _: false;
 	}
 
-	// an extern's @:js.import, as Genjs has it: `(@star m)` all of m's exports, `(@default m)` its default export, `(m)` the
-	// export of the extern's name, `(m, name)` that one; m a string, or a define's name, its value
+	// @:js.import as Genjs reads it. `(@star m)` imports all exports, `(@default m)` the default export, `(m)` the export
+	// named like the extern, `(m, name)` that export. m is a string or the name of a define holding it.
 	function jsImport(c:TClass, s:Sym) {
 		var m = Meta.get(Meta.JsImport, c.clMeta);
 		function err():Dynamic return Error.abort("Unsupported @:js.import format", m.pos);
@@ -367,8 +338,7 @@ abstract class Generator {
 	}
 
 	function collect() {
-		// (what an instance's call may run: the classes extending a class, and those implementing an interface, or an
-		// interface extending it; reaches)
+		// subclasses and implementers, to know what a method call may run (reaches)
 		function kid(parent:TClass, c:TClass) {
 			var l = kids.get(parent);
 			if (l == null) kids.set(parent, l = []);
@@ -392,14 +362,14 @@ abstract class Generator {
 					case [{expr: EConst(String(mod, _))}, {expr: EConst(String(sub, _))}]: requires.set(dot(p), {sym: s, module: mod, path: sub, whole: false, esm: false});
 					case _: Error.abort("Unsupported @:jsRequire format", m.pos);
 				}
-			// (an extern's `__init__`: run, as Genjs does)
+			// an extern's `__init__` still runs, as with Genjs
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				if (c.clInit != null && c.clInit.cfExpr != null) externInits.push(c);
 			case TClassDecl(c) if (c.clPath.pack.length == 0 && c.clPath.name == "Std" && c.clStatics.length == 0):
 			case TClassDecl(c):
 				var m = fieldsModule(c);
 				var item = add(t, m == null ? c.clPath : m.mPath);
-				// (their names: now, that the minifier has them all, those nothing reads too: @:expose's)
+				// register all module fields now, so the minifier sees even those nothing reads (@:expose)
 				if (m != null) for (f in c.clStatics) {
 					moduleFieldOwner.set(dot(m.mPath) + "." + f.cfName, item);
 					moduleField(m, f);
@@ -411,17 +381,16 @@ abstract class Generator {
 		collectAbstracts();
 	}
 
-	// where the statics and `__init__`s go (StaticsPlacement)
 	function place() placement.place();
 
 	function add(t:ModuleType, p:GlobalTypePath):Item {
-		// (an abstract's implementation: the abstract's name, which has no value of its own)
+		// an abstract's implementation takes the abstract's name, which has no value of its own
 		var hint = switch t {
 			case TClassDecl({clKind: KAbstractImpl(a)}): a.aPath.name;
 			case _: p.name;
 		}
 		var item = new Item(t, items.length, new Sym(SType(t), hint), dot(p));
-		// (modules: a @:generic class's instance in its class's module, whose classes it extends and they it)
+		// modules: a @:generic instance goes in its class's module, since they may extend each other
 		var m = switch t {
 			case TClassDecl({clKind: KGenericInstance(c, _)}): c.clModule;
 			case _: tInfos(t).mtModule;
@@ -436,11 +405,10 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ the program's bindings
 	//
-	// What the lowerings used (Lowering), replayed in the program's order (replay), and what the assembly of the files
-	// uses as it goes: what each file imports, the runtime's parts, the names in use. Their references (Ref) as the
-	// output has them (refEx), which the printers ask for and which changes nothing.
+	// Tracks each file's imports, the runtime parts used and the names taken. Lowerings record what they use and
+	// replay applies it here in program order. refEx turns a Ref into output for the printers and changes nothing.
 
-	// a binding of file `file` the file being lowered uses
+	// the file being lowered uses a binding from `file`
 	function use(s:Sym, file:Int):Ex {
 		used(s);
 		if (file != current) files[current].needs.set(s, file);
@@ -451,7 +419,7 @@ abstract class Generator {
 		switch t {
 			case TClassDecl(c) if (isRequire(c)):
 				return use(requires.get(dot(c.clPath)).sym, -1);
-			// (an extern of a class the program has, by its @:native path: that class)
+			// an extern whose @:native path is a class of the program refers to that class
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
 				var item = byPath.get(dot(c.clPath));
 				return item != null ? use(item.sym, item.file) : globalPath(dot(c.clPath), p);
@@ -472,7 +440,7 @@ abstract class Generator {
 		return use(item.sym, item.file);
 	}
 
-	// (what `type` gives, changing nothing)
+	// like `type`, without recording anything
 	function typeValue(t:ModuleType, p:Null<Pos>):Ex {
 		switch t {
 			case TClassDecl(c) if (isRequire(c)):
@@ -517,7 +485,7 @@ abstract class Generator {
 		return ex(EMember(ex(EId(global("$hx"))), name));
 	}
 
-	// an enum value's index's key (TypeScript: a binding of its own)
+	// TypeScript uses a binding of its own instead (enumIndex)
 	public function index():Ex return rt("index");
 
 	function global(name:String):Sym {
@@ -531,7 +499,6 @@ abstract class Generator {
 		return pathEx(path, p);
 	}
 
-	// (a global's binding: of its name, which no binding of the program takes)
 	static function pathEx(path:String, p:Null<Pos>):Ex {
 		var parts = path.split(".");
 		var e = ex(EId(new Sym(SGlobal, parts[0])), p);
@@ -542,7 +509,6 @@ abstract class Generator {
 	public function ident(name:String):Ex {
 		var l = LEGACY.get(name);
 		if (l != null) return ex(ERaw([RText(rawText(l))]));
-		// (a type by Genjs's name for it, flat)
 		var item = byFlat.get(name);
 		if (item != null) {
 			rawWords.set(name, true);
@@ -557,8 +523,8 @@ abstract class Generator {
 		return out;
 	}
 
-	// what untyped code uses: the runtime's parts it names, the types it names by Genjs's names; its words, which no
-	// binding takes
+	// Records the runtime parts and types (by Genjs's flat names) that untyped code names. Every word in it is
+	// reserved so no binding takes it.
 	function rawUses(out:String) {
 		~/\$hx\.([A-Za-z_]+)/g.map(out, r -> {
 			rtUsed.set(r.matched(1), true);
@@ -568,15 +534,14 @@ abstract class Generator {
 		~/[A-Za-z_$][A-Za-z0-9_$]*/g.map(out, r -> {
 			var w = r.matched(0);
 			rawWords.set(w, true);
-			// (a type untyped code names, by Genjs's name: needed where the code is)
 			var item = byFlat.get(w);
 			if (item != null) use(item.sym, item.file);
 			w;
 		});
 	}
 
-	// (the lowerings ask in parallel, and Gctx.hasFeature notes what it found in a table of the program's: one at a time,
-	// as Genjs's protectFeatures)
+	// Lowerings ask in parallel and Gctx.hasFeature writes to a shared table, so one at a time (like Genjs's
+	// protectFeatures).
 	static final featuresMutex = new sys.thread.Mutex();
 
 	public function feature(f:String):Bool {
@@ -589,7 +554,7 @@ abstract class Generator {
 		return r;
 	}
 
-	// a reference as the output has it (the printers': changes nothing)
+	// a Ref as output; printers call this in parallel, so it changes nothing
 	function refEx(r:Ref, p:Null<Pos>):Ex return switch r {
 		case RType(t): typeValue(t, p);
 		case RPath(path): ex(EId(byPath.get(path).sym));
@@ -602,7 +567,7 @@ abstract class Generator {
 		case RAbstract(a): ex(EId(abstractTypes.get(a).sym), p);
 	}
 
-	// what a lowering used, as if it happened now (the file being lowered: its file's)
+	// apply what a lowering recorded, as if it ran now
 	function replay(u:Lowering) {
 		var was = current;
 		for (x in u.uses) switch x {
@@ -656,7 +621,7 @@ abstract class Generator {
 			case URefer(path):
 				refs.set(path, true);
 			case USplitDone(split, caller):
-				// (what the split's code uses of the runtime, of npm modules (@:jsRequire): imported by the caller too)
+				// the caller also imports the runtime and the @:jsRequire modules the split used
 				if (rtFiles.exists(split)) rtFiles.set(caller, true);
 				splitDone(split, caller);
 				for (s => from in files[split].needs) if (from < 0) files[caller].needs.set(s, from);
@@ -669,10 +634,9 @@ abstract class Generator {
 		current = was;
 	}
 
-	// a lowering of code (r: what it resolves its bindings by)
 	function newLower(r:hxmc.es.Lower.Resolve):Lower return new Lower(com, r);
 
-	// lowered now, in the file being assembled (`current`); its locals' names taken (`locals`)
+	// lowers and replays right away, in the current file; `locals` also reserves its local names
 	function lowerNow<R>(f:Lower->R, locals = false):R {
 		var u = new Lowering(this, current, null);
 		var l = u.lower();
@@ -682,18 +646,15 @@ abstract class Generator {
 		return r;
 	}
 
-	// each file's source map, for the text printed next (Options.sourceMaps: beside them, or in them), its printers' (they
-	// print in parallel)
 	function newMaps() for (f in files) f.smap = options.sourceMaps != null ? new SourceMap() : null;
 
-	// a file's text without the source map's markers, and its map's JSON (of the file's name; null: none)
+	// strips the source map markers from the text; `json` builds the map from the file name
 	function finish(text:String, smap:Null<SourceMap>):{code:String, json:Null<String->String>} {
 		if (smap == null) return {code: text, json: null};
 		var r = smap.finish(text, options.sourceMaps.content);
 		return {code: r.code, json: r.json};
 	}
 
-	// a file's text, written: without the source map's markers, its map beside it (or in it), named in `written`
 	function save(path:String, text:String, smap:Null<SourceMap>, ?written:Array<String>) saveFinished(path, finish(text, smap), written);
 
 	function saveFinished(path:String, r:{code:String, json:Null<String->String>}, ?written:Array<String>) {
@@ -714,9 +675,8 @@ abstract class Generator {
 		sys.io.File.saveContent(path, r.code + (StringTools.endsWith(r.code, "\n") ? "" : "\n") + "//# sourceMappingURL=" + url + "\n");
 	}
 
-	// a printer of a file's code (its source map, TypeScript's types as it names them, a split's imports from it): of a
-	// part of it, printed apart, its part of the source map and what it names (`names`, which the file then takes). What
-	// it asks of the program changes nothing (printers run in parallel).
+	// Printers run in parallel, so nothing they ask of the generator may change it. Each part of a file gets its own
+	// piece of the source map and its own `names`, which the file collects afterwards.
 	function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
 		var p = new Printer(tight);
 		if (names == null) names = f.names;
@@ -730,8 +690,8 @@ abstract class Generator {
 		return p;
 	}
 
-	// The files' statements, printed: each statement apart (and the blank lines after it), all in parallel (a file of most
-	// of the program's code as soon as one of a little)
+	// Prints each statement (with the blank lines after it) as its own part, all in parallel, so one big file does not
+	// hold up the rest.
 	function printAll(docs:Array<Array<St>>):Array<String> {
 		var parts:Array<{f:OutFile, from:Int, to:Int, smap:Null<SourceMap>, names:Null<TypeNames>}> = [];
 		for (f in files) {
@@ -766,7 +726,6 @@ abstract class Generator {
 
 	public function refer(path:String):Void refs.set(path, true);
 
-	// (the std's class paths, TypeScript's externs)
 	var stdPaths:Array<String> = [];
 
 	public function stdExtern(c:TClass):Bool {
@@ -776,20 +735,17 @@ abstract class Generator {
 
 	public function split(e:TExpr):Null<SplitPoint> return splitCalls.get(e);
 
-	// the splits' keys in the runtime's table, by their names
 	final splitKeys = new Map<String, Sym>();
 
 	// ------------------------------------------------------------------ lowering
 
-	// (--times: generate/js/write/<name>)
 	function timed(name:String, f:Void->Void) {
 		var stop = core.Timer.startTimer(com.timerCtx, ["generate", "js", "write", name]);
 		f();
 		stop();
 	}
 
-	// f of each, on the compiler's pool: but with -D disable-parallelism (-D hxmc.js.parallel: even then) or
-	// -D hxmc.js.serial, one after the other
+	// runs on the compiler's pool; js.parallel overrides -D disable-parallelism
 	function parallel<A>(l:Array<A>, f:A->Void) {
 		if (l.length < 2 || options.scheduling == Serial) {
 			for (x in l) f(x);
@@ -809,20 +765,16 @@ abstract class Generator {
 		context.Parallel.enable = was;
 	}
 
-	// Each type's code, the externs' `__init__`s, the main code, the splits' initializers: lowered in parallel, then what
-
-	// each used, in that order (replay).
+	// Lowers everything in parallel, then replays what each unit used, in a fixed order.
 	function lowerAll() {
-		// (properties as JavaScript's, but with -D hxmc.js.properties=off; not TypeScript's)
 		propsOn = options.properties != null;
-		// (-D hxmc.js.minify.fields: what the lowering tells of the fields, FieldNames)
 		switch options.layout {
 			case Bundled(b) if (fieldNames == null && b.fieldNames != null): fieldNames = new FieldNames(com, runtimeSource(), b.fieldNames.debug);
 			case _:
 		}
 		var units:Array<Lowering> = [];
 		inline function unit(file:Int, run:Lowering->Void) units.push(new Lowering(this, file, run));
-		// (the properties' families: from the types, beside the lowerings)
+		// Properties analyzes the types alongside the lowerings
 		if (propsOn) unit(0, _ -> props = new Properties(com));
 		for (item in items) unit(item.file, u -> lowerItem(u, item));
 		var externCode:Array<Array<St>> = [for (_ in externInits) null];
@@ -849,7 +801,6 @@ abstract class Generator {
 		stop();
 	}
 
-	// a type's code (Lowering: its own, which nothing else lowers)
 	function lowerItem(u:Lowering, item:Item) {
 		var lower = u.lower();
 		switch item.t {
@@ -874,7 +825,7 @@ abstract class Generator {
 		u.done(lower);
 	}
 
-	// a method's function; TypeScript: one of several signatures (@:overload) takes and returns anything
+	// TypeScript: `method` makes a method with @:overload take and return anything
 	function methodFn(lower:Lower, f:TClassField, fn:TFunc, e:TExpr):Fn {
 		var l = lower.func(fn, false, e.epos, f.cfType, f.cfParams);
 		method(f, l);
@@ -889,7 +840,6 @@ abstract class Generator {
 		}
 		if (hasClassFlag(c, CInterface)) return {name: item.sym, superClass: null, members: members};
 		lower.cls = c;
-		// (TypeScript: its variables declared, its abstract methods)
 		declarations(c, member);
 		switch c.clConstructor == null ? null : c.clConstructor.cfExpr {
 			case e = {eexpr: TFunction(f)}:
@@ -913,11 +863,11 @@ abstract class Generator {
 				var l = methodFn(lower, f, fn, e);
 				staticMethod(c, f, l);
 				member(prot(f, MMethod(fieldKey(Lower.staticName(c, f), sns(c)), l, true, MkMethod)), f);
-			// (Type.getClassFields: a variable without a value is a field too)
+			// Type.getClassFields lists variables without a value too
 			case [Var(_), null] if (u.feature("Type.getClassFields") && isPhysicalField(f)):
 				item.statics.push(f);
 				item.values.set(f, ex(ENull));
-			// (TypeScript: declared, as Haxe has it)
+			// TypeScript needs the declaration
 			case [Var(_), null] if (typed && isPhysicalField(f)):
 				member(staticDeclaration(c, f), f);
 			case [_, null]:
@@ -931,7 +881,7 @@ abstract class Generator {
 		switch (c.clInit == null ? null : c.clInit.cfExpr) {
 			case null:
 			case e:
-				// (TypeScript: as code outside the class, where it may run)
+				// lowered as code outside the class, where it may end up running
 				lower.cls = null;
 				lower.prepare(e);
 				item.init = lower.statements(e);
@@ -949,14 +899,14 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ properties as JavaScript's (Properties)
 
-	// (null: none, -D hxmc.js.properties=off; propsOn: as the lowerings run, which make it)
+	// null when js.properties=off. propsOn is set before lowering, which creates props.
 	var props:Null<Properties> = null;
 	var propsOn = false;
 
 
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
-	// the runtime (js.Hx, Runtime): its fields' values lowered as a class's statics are, printed as the output is (minified
-	// with it); each once. Their lowerings are not replayed: what they name of the program is `$hx`'s, or untyped
+	// Runtime field values are lowered like statics and printed like the output (minified with it), once each. Their
+	// lowerings are not replayed: what they name is in `$hx` or untyped.
 	var runtimeClass:Null<TClass> = null;
 	var runtime = new Runtime(null);
 	final runtimeCode = new Map<TClassField, String>();
@@ -966,10 +916,10 @@ abstract class Generator {
 		if (code != null) return code;
 		var l = new Lowering(this, 0, null).lower();
 		l.prepare(f.cfExpr);
-		// (the names of their fields as they are: FieldNames keeps those the runtime mentions)
+		// no field renaming: FieldNames keeps all names in the runtime's source
 		var p = new Printer(tight);
 		p.ref = refEx;
-		// (an object's value: an assignment's precedence)
+		// printed as an object property value, at assignment precedence
 		code = p.expr(switch f.cfExpr.eexpr {
 			case TFunction(fn): ex(EFn(l.func(fn, false, f.cfExpr.epos, f.cfType)));
 			case _: l.expr(f.cfExpr);
@@ -978,18 +928,16 @@ abstract class Generator {
 		return code;
 	}
 
-	// (FieldNames) the runtime's source, whose names the minified fields keep
 	function runtimeSource():String
 		return runtimeClass == null ? "" : sys.io.File.getContent(runtimeClass.clPos.pfile);
 
-	// (js.Boot's __string_rec, where the program has it) EnumValue's class, with a toString of it: `boot`, js.Boot's binding
+	// an EnumValue class whose toString calls js.Boot.__string_rec, if the program has it; `boot` names js.Boot
 	function enumValueClass(boot:String):Null<String> {
 		if (!byPath.exists("js.Boot") || !byPath.get("js.Boot").cls.clStatics.exists("__string_rec")) return null;
 		var call = boot + "." + fieldName("__string_rec", NStaticPath("js.Boot")) + "(this, \"\")";
 		return tight ? "class EnumValue{toString(){return " + call.replace(", ", ",") + "}}" : "class EnumValue {\n\ttoString() {\n\t\treturn " + call + ";\n\t}\n}";
 	}
 
-	// the output's flags, from what the code refers to
 	function flags() {
 		names = refs.exists("js.Boot.__className");
 		resolveClass = refs.exists("Type.resolveClass") || feature("Type.resolveClass");
@@ -1001,11 +949,9 @@ abstract class Generator {
 
 	// ------------------------------------------------------------------ abstracts
 	//
-	// An abstract's implementation is an object of its functions (`const A = { f(this1, ...) {...}, ... }`), not a
-	// class: beside it (modules: in its module), the abstract as a type of its own of the same name (TypeScript: `export type A`,
-	// abstractTypesOf), one import bringing both. A type of no implementation (its functions inline) is its module's still.
-	// An implementation an object cannot have (#private statics, a static block: lazy statics, @:isVar's) stays a class,
-	// its type `A.Self` (a namespace TypeScript merges with the class).
+	// An abstract's implementation becomes an object of its functions (`const A = { f(this1, ...) {...} }`), not a class.
+	// TypeScript also gets a type of the same name (abstractTypesOf), so one import brings both. When an object cannot
+	// hold the implementation (#private statics, lazy statics, @:isVar), it stays a class and its type is `A.Self`.
 
 	function collectAbstracts() {
 		for (t in com.types) switch t {
@@ -1016,20 +962,19 @@ abstract class Generator {
 		}
 	}
 
-	// (an abstract of no implementation, its functions inline)
+	// an abstract with no implementation (all functions inline)
 	function noImpl(t:ModuleType, a:TAbstract) {}
 
-	// the branded abstracts' types: their names' bindings, their files
+	// branded abstracts: the binding of each one's type, and its file
 	final abstractTypes = new haxe.ds.ObjectMap<TAbstract, {sym:Sym, file:Int}>();
 	final typeOnly:Array<Sym> = [];
-	// (modules) the enum abstracts of no implementation, whose files have their values' objects
+	// modules: enum abstracts without implementation; their file gets an object of their values
 	final enumObjects:Array<TAbstract> = [];
 
-	// the abstracts whose implementations stay classes (their types `A.Self`)
 	final abstractClasses = new haxe.ds.ObjectMap<TAbstract, Bool>();
 
-	// an implementation's members as an object's properties, or null: one an object cannot have; its statics' values but
-	// constants assigned after it (`after`: a value may call its functions, as a class's static initializer may), in order
+	// The members as object properties, or null if an object cannot hold them. Non-constant static values go to
+	// `after`, assigned once the object exists, since they may call its functions.
 	static function objectOf(members:Array<Member>, after:Array<Prop>, ?consts:Map<String, Ex>):Null<Array<Prop>> {
 		var out:Array<Prop> = [];
 		for (m in members.map(bare)) {
@@ -1067,7 +1012,7 @@ abstract class Generator {
 			s.name = n;
 			into.set(n, true);
 		}
-		// (a type untyped code names, by Genjs's name for it (flat): that name)
+		// a type that untyped code names by Genjs's flat name keeps that name
 		var named = new Map<Int, Bool>();
 		for (item in items) {
 			var flat = core.Path.flatPath(tPath(item.t));
@@ -1090,7 +1035,6 @@ abstract class Generator {
 		return m;
 	}
 
-	// a binding's name in a file
 	function nameIn(f:OutFile, s:Sym):String {
 		var a = f.alias.get(s);
 		return a == null ? s.name : a;
@@ -1113,7 +1057,6 @@ abstract class Generator {
 
 	var tight = false;
 
-	// (-D hxmc.js.minify.fields: the fields' names too, FieldNames)
 	var fieldNames:Null<FieldNames> = null;
 
 	var fieldsDebug = false;
@@ -1123,7 +1066,7 @@ abstract class Generator {
 		return fieldNames.lookup(name, fieldNames.nsIndex(ns));
 	}
 
-	// the files of an earlier build's splits of these names, removed (a split's file changes its name with its code)
+	// deletes split files an earlier build left; their names change with their code
 	function prune(dir:String, current:Map<String, Bool>) {
 		var names = new Map<String, Bool>();
 		for (f in files) if (isSplit(f)) names.set(Bundler.fileName(f.chunk.name), true);
@@ -1138,13 +1081,12 @@ abstract class Generator {
 		return b.toString();
 	}
 
-	// a file's types and the code that runs after them (assembled: printAll prints them)
 	function body(file:OutFile):Array<St> {
 		var body:Array<St> = [];
 		var after:Array<St> = [];
 		var deferredStatics:Array<St> = [];
 		var exposed:Array<St> = [];
-		// (the externs' `__init__`s: first, where they reach none of the types, as untyped code declaring globals does)
+		// an extern `__init__` that reaches no types (like untyped code declaring globals) goes first, else after them
 		if (file.id == 0) for (c in externInits) {
 			var code = initStatements(externInitCode.get(c));
 			code = code.concat(globalized(externInitCode.get(c)));
@@ -1153,8 +1095,8 @@ abstract class Generator {
 				for (s in code) after.push(s);
 			} else body.push(st(SGroup(code)));
 		}
-		// (modules: the values of the file's enum abstracts of no implementation, `export const A = { X: ..., Y: ... } as const`): first, literals only, which
-		// the file's code may name as it loads (TypeScript: Lower names an inlined value by its object)
+		// modules: objects for enum abstracts without implementation come first. They hold literals only, and the file's
+		// code may read them while loading (TypeScript names an inlined value through its object).
 		for (a in enumObjects) {
 			var x = abstractTypes.get(a);
 			if (x.file != file.id) continue;
@@ -1162,7 +1104,7 @@ abstract class Generator {
 			body.push(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
 			body.push(st(SBlank));
 		}
-		// (the interfaces first: their values are what classes list)
+		// interfaces first, since classes list them
 		var anyInterface = false;
 		if (runtimeInterfaces) for (item in file.items) switch item.t {
 			case TClassDecl(c) if (hasClassFlag(c, CInterface)):
@@ -1187,12 +1129,10 @@ abstract class Generator {
 			body.push(st(SGroup(exposed)));
 			body.push(st(SBlank));
 		}
-		// (TypeScript: the file's abstracts' types, first)
 		fileTypes(file, body);
 		return body;
 	}
 
-	// an item's declaration in its file's body: its class, object or enum (what it wrote of them: the layout's, hot reload's);
 	// false for an interface, which has no value
 	function itemDecl(body:Array<St>, file:OutFile, item:Item, after:Array<St>, deferredStatics:Array<St>, exposed:Array<St>):Bool {
 		var from = body.length;
@@ -1218,14 +1158,13 @@ abstract class Generator {
 		return true;
 	}
 
-	// a class's members: its head (the runtime's name, interfaces, properties, `__meta__`), its statics where they can be in its
-	// body (the others assigned after the file's classes: `after`, modules, else `deferredStatics`), its `__init__` (in its
-	// body, else after the file's classes), its accessors
+	// Statics that cannot go in the class body are assigned after the file's classes, through `after` or
+	// `deferredStatics`. An `__init__` that cannot be a static block goes to `after`.
 	function classMembers(item:Item, c:TClass, after:Array<St>, deferredStatics:Array<St>):Array<Member> {
 		var head:Array<Member> = [];
 		if (names && !c.clKind.match(KAbstractImpl(_))) head.push(MField(KComputed(rt("name")), ex(EStr(item.path)), true, null));
 		if (runtimeInterfaces && c.clImplements.length > 0)
-			// (a getter: the interfaces may be defined later, a module of a cycle)
+			// a getter, since an interface in an import cycle may not be defined yet
 			head.push(MMethod(KComputed(rt("interfaces")), {params: [], rest: false, arrow: false, body: [st(SReturn(ex(EArray([for (i in c.clImplements) type(TClassDecl(i.cls), c.clPos)]))))]}, true, MkGet));
 		if (properties) {
 			var a = codegen.Codegen.getProperties(c.clFields.toArray().filter(accessors.reflected));
@@ -1235,12 +1174,11 @@ abstract class Generator {
 		}
 		switch Texpr.buildMetadata(com.basic, item.t) {
 			case null:
-			// (not where the class has it already, Haxe's filters')
+			// skip when Haxe's filters already added __meta__
 			case m if (!c.clStatics.exists("__meta__")): head.push(MField(KName("__meta__"), lowerNow(l -> l.expr(m)), true, TDynamic(null)));
 			case _:
 		}
-		// (the statics assigned later, and those without a value: declared before `__init__`, which may
-		// assign them, as Haxe has it)
+		// statics assigned later or without a value are declared before `__init__`, which may assign them
 		var later:Array<Member> = [];
 		for (f in item.statics) {
 			var v = item.values.get(f);
@@ -1248,7 +1186,6 @@ abstract class Generator {
 				for (m in lazy(item, f, v)) later.push(m);
 			} else if (!item.inBody.get(f)) {
 				head.push(prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), null, true, f.cfType))));
-				// (after the file's classes, else after its types)
 				var target = Lower.field(ex(EId(item.sym)), f.cfName, sns(c));
 				var a = staticAssigned(item, c, f, target, v);
 				target = a.target;
@@ -1263,21 +1200,18 @@ abstract class Generator {
 			after.push(st(SComment(item.path + ".__init__")));
 			for (s in initStatements(init)) after.push(s);
 		}
-		// (TypeScript: a static of an ancestor's name, which Haxe lets differ and TypeScript's class checks as its own)
 		return head.concat(later).concat(accessors.accessorMembers(item, c, item.decl.members));
 	}
 
-	// an abstract's implementation as an object of its functions, where it can be one (null: a class, abstractClasses);
-	// `assigned`: its statics assigned after it; `asConst`: TypeScript's `as const`, an enum abstract's values as their own types
+	// null keeps the implementation a class. `asConst` asks for TypeScript's `as const`.
 	function implObject(c:TClass, d:ClassDecl, members:Array<Member>, assigned:Array<Prop>):{object:Null<Array<Prop>>, asConst:Bool} {
 		var asConst = false;
 		var object = switch c.clKind {
 			case KAbstractImpl(a) if (abstractTypes.exists(a)):
-				// (TypeScript: an enum abstract's values, constants of their own types)
 				var consts = enumConsts(a, c, d.name.name);
 				var o = objectOf(members, assigned, consts);
 				if (o == null) abstractClasses.set(a, true);
-				// (an enum abstract's values the program has inline only: its object's still, first)
+				// enum abstract values that were only inlined still go in the object, first
 				if (o != null) {
 					var missing = [
 						for (v in Casts.enumFields(a))
@@ -1286,7 +1220,7 @@ abstract class Generator {
 					];
 					o = missing.concat(o);
 				}
-				// (`as const`: where nothing assigns its statics, an enum abstract's: its values' types as they are)
+				// `as const` keeps each value's literal type, so only when nothing assigns the statics
 				if (o != null && typed && consts.iterator().hasNext() && assigned.length == 0 && !Lambda.exists(members, m -> switch m {
 					case MProtected(MField(KField(n, _) | KName(n), _, true, _)) | MField(KField(n, _) | KName(n), _, true, _): !consts.exists(n);
 					case _: false;
@@ -1298,8 +1232,7 @@ abstract class Generator {
 		return {object: object, asConst: asConst};
 	}
 
-	// a class's declaration in its file: a class, or (modules) an abstract's implementation as an object; then what the
-	// runtime has of it (instance fields, the class by name) and what it exposes; the class or object written
+	// a class, or an abstract's implementation as an object, then its runtime registration and @:expose
 	function classDecl(body:Array<St>, item:Item, c:TClass, after:Array<St>, deferredStatics:Array<St>, exposed:Array<St>):{decl:Null<ClassDecl>, object:Null<Array<Prop>>} {
 		var d = item.decl;
 		var members = classMembers(item, c, after, deferredStatics);
@@ -1319,6 +1252,7 @@ abstract class Generator {
 				case KPrivate(_): throw "assert";
 			}, p.value)))));
 		} else {
+			// Haxe lets a static differ from an ancestor's static of the same name, but TypeScript checks it
 			if (typed && TsWriter.staticClash(c)) body.push(st(SRaw("// @ts-ignore")));
 			cls = {
 				name: d.name,
@@ -1331,7 +1265,7 @@ abstract class Generator {
 			};
 			body.push(classStatement(item, cls));
 		}
-		// (Type.getInstanceFields: the variables on the prototype, `null` until an instance has its own, as Genjs has them)
+		// Type.getInstanceFields: variables sit on the prototype as `null` until an instance sets them, as with Genjs
 		if (instanceFields) {
 			var vars:Array<Prop> = [
 				for (f in c.clFields)
@@ -1346,19 +1280,17 @@ abstract class Generator {
 		return {decl: cls, object: object};
 	}
 
-	// a class's declaration, as a statement of its file (as the layout has it: hot reload's constructors)
+	// layouts may change the class (hot reload rewrites constructors)
 	function classStatement(item:Item, cls:ClassDecl):St return exp(st(SClass(writtenClass(item, cls))));
 
-	// a top-level declaration, exported (modules)
-	// a declaration as its file has it (modules: exported)
+	// modules export top-level declarations
 	function exp(s:St):St return s;
 
-	// a module's fields (Haxe 5's module-level functions and variables) as declarations at the file's top level, a variable
-	// assigned after the file's classes where its value cannot be in place (deferredStatics); their @:expose
+	// Haxe 5 module-level functions and variables, as top-level declarations
 	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		beforeModuleFields(item, c, deferredStatics);
 		var m = fieldsModule(c);
-		// (@:expose: at the module's path, as Genjs has it; a function where it is declared, a variable once it has its value)
+		// @:expose uses the module path, as Genjs does. A variable is exposed once it has its value.
 		function expose(f:TClassField, later:Bool)
 			Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
 				var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(moduleField(m, f)))]))));
@@ -1384,7 +1316,7 @@ abstract class Generator {
 		}
 	}
 
-	// @:expose: a class, its static methods where it is declared, its static variables once they have their values (`later`)
+	// static variables are exposed later, once they have their values
 	function expose(body:Array<St>, later:Array<St>, c:TClass, item:Item) {
 		Genjs.processExpose(c.clMeta, () -> item.path,
 			s -> body.push(st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(item.sym))]))))));
@@ -1396,14 +1328,13 @@ abstract class Generator {
 				});
 	}
 
-	// `const E = $hx.declareEnum({ C: function (a, b) { this.a = a; this.b = b; }, D: null, ..., [$hx.name]: path }, meta)`:
-	// a constructor of arguments a function `new` constructs, the others `null` (the runtime makes their values); in
-	// TypeScript with the enum's declaration and its types (Ts.enumTypes, docs/js.md, Enums); its arguments of `declareEnum`
-	// (hot reload compares them)
+	// `const E = $hx.declareEnum({ C: function (a, b) { this.a = a; this.b = b; }, D: null, [$hx.name]: path }, meta)`.
+	// Constructors without arguments are null and the runtime makes their values. TypeScript adds the enum's types
+	// (docs/js.md, Enums). Returns the `declareEnum` arguments, which hot reload compares.
 	function enumDecl(body:Array<St>, item:Item, e:TEnum, named:Bool):Array<Ex> {
 		var names = [for (n in e.eConstrs.names()) n];
 		names.sort((a, b) -> e.eConstrs.find(a).efIndex - e.eConstrs.find(b).efIndex);
-		// (minified fields: the constructors' keys, the parameters' fields, renamed in the enum's namespaces, FieldNames)
+		// with field minifying, constructor keys and parameter fields are renamed in the enum's namespaces
 		var cns = fieldNames == null ? -1 : fieldNames.enumCtorNs(e);
 		var spec:Array<Prop> = [];
 		for (n in names) {
@@ -1424,7 +1355,8 @@ abstract class Generator {
 			case null:
 			case m: args.push(lowerNow(l -> l.expr(m)));
 		}
-		// (the constructors' names apart, their keys renamed, where the program reads them: Std.string, Type.enumConstructor)
+		// renamed keys lose the constructor names, so pass them along when the program reads them (Std.string,
+		// Type.enumConstructor)
 		if (cns >= 0 && (tight || fieldsDebug) && fieldNames.constructsRead) {
 			if (args.length < 2) args.push(ex(ENull));
 			args.push(ex(EArray([for (n in names) ex(EStr(n))])));

@@ -7,7 +7,7 @@ using StringTools;
 // Upstream Haxe's runtime suites (haxe/upstream/tests: unit, sys, threads)
 // built by hxmc and run, natively or as wasm32-wasi modules under node:
 //   bin/hxmc/hxmc -cp hxmc/test -cp haxe/test --run UpstreamSuites [--target wasm32-wasi|es|es-modules|ts] [--summary <file>] [suite ...]
-// es, es-modules and ts: unit by hxmc's JavaScript generator (bin/jsgen/haxe, -D hxmc.js=…), run under node;
+// es, es-modules and ts: unit by hxmc's JavaScript generator (bin/jsgen/haxe, -D js.mode=…; ts: an output named .ts, which implies modules), run under node;
 // ts (es-modules, `.ts`) type-checked by tsc first (TypeScript at TS_VERSION, or TSC), an error failing the suite.
 // Each suite is copied to bin/test/upstream-suites/<target>/<suite> (the
 // submodule is never written), then
@@ -186,8 +186,8 @@ class UpstreamSuites {
 		var out = 'bin/$target';
 		var main = '$out/$suite.${ts ? "ts" : "js"}';
 		var args = [tool].concat(patternArgs(p.patterns));
-		args = args.concat([FileSystem.fullPath('hxmc/test/upstream/$suite-js.hxml'), "-D", "hxmc.js=" + (ts ? "es-modules" : target), "-js", main]);
-		// (JSGEN_DEFINES: more defines, space-separated: `hxmc.js.minify hxmc.js.minify.fields`)
+		args = args.concat([FileSystem.fullPath('hxmc/test/upstream/$suite-js.hxml'), "-js", main]).concat(ts ? [] : ["-D", "js.mode=" + (target == "es" ? "bundled" : "modules")]);
+		// (JSGEN_DEFINES: more defines, space-separated: `js.minify js.minify.fields`)
 		var more = Sys.getEnv("JSGEN_DEFINES");
 		if (more != null) for (d in more.split(" ")) if (d != "") args = args.concat(["-D", d]);
 		Sys.println('$suite ($target): building');

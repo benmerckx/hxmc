@@ -5,8 +5,8 @@ import hxmc.es.Es;
 
 using StringTools;
 
-// Es to text: parentheses by precedence, layout (plain: indented, a statement a line; tight: no whitespace the code
-// does without, no comments), TypeScript's types where it has them (`types`). It decides nothing about the program.
+// Prints the Es tree as text: precedence, layout and TypeScript types. It decides nothing about the program.
+// Plain output is indented, one statement per line. Tight output drops optional whitespace and all comments.
 class Printer {
 	static inline final SEQ = 1;
 	static inline final ASSIGN = 2;
@@ -31,8 +31,8 @@ class Printer {
 	// objects and arrays up to this width stay on one line
 	static inline final INLINE_WIDTH = 80;
 
-	// Untyped code's shapes the printer recognizes, by hand: printers run in parallel, and an EReg's match is its state.
-	// (`\x01` stands for a value; as `^...$` would, a line break may end the text)
+	// Shapes of untyped code, recognized by hand: printers run in parallel and an EReg keeps match state.
+	// `\x01` stands for a value. As with `^...$`, a trailing line break is allowed.
 
 	// `a.b.c`
 	static function isPath(s:String):Bool return atEnd(s, path(s, 0));
@@ -49,7 +49,7 @@ class Printer {
 		return members > 0 && atEnd(s, args(s, i));
 	}
 
-	// `a.b.c`, `a.b(\x01, \x01)`: what TypeScript checks as it does any other code
+	// `a.b.c`, `a.b(\x01, \x01)`: TypeScript checks these like any other code
 	static function isPlainCall(s:String):Bool {
 		var i = path(s, 0);
 		if (i < 0) return false;
@@ -58,7 +58,7 @@ class Printer {
 
 	static function atEnd(s:String, i:Int):Bool return i >= 0 && (i == s.length || i == s.length - 1 && StringTools.fastCodeAt(s, i) == "\n".code);
 
-	// (the end of an identifier at i, of identifiers joined by `.`, of `(...)` at i; -1: none)
+	// these return the end of an identifier, of a dotted path, or of `(...)` at i; -1 if none
 	static function ident(s:String, i:Int):Int {
 		if (i >= s.length || !identStart(StringTools.fastCodeAt(s, i))) return -1;
 		i++;
@@ -92,29 +92,26 @@ class Printer {
 	final buf = new StringBuf();
 	final tight:Bool;
 	var indent = 0;
-	// (TypeScript) the types of the declarations, `as any`, `// @ts-ignore` before untyped code
+	// TypeScript: declaration types, `as any`, and `// @ts-ignore` before untyped code
 	public var types:Null<Ts.Types> = null;
-	// (modules) a split's call: its imports, the pattern of what its code takes of them (SplitImports.splitImport)
+	// modules: a split's imports and the pattern binding what its code takes from them (SplitImports.splitImport)
 	public var splitImport:Null<Int->{load:String, pattern:String}> = null;
-	// (minified) a Haxe field's name as printed (FieldNames)
+	// minified: a Haxe field's printed name (FieldNames)
 	public var fieldName:Null<String->Ns->String> = null;
-	// a reference as the output has it (Generator.refEx)
+	// resolves a Ref (Generator.refEx)
 	public var ref:Null<(Ref, Null<core.Globals.Pos>)->Ex> = null;
-	// (modules) a binding's name in the file printed, where it imports it by another (Generator.nameIn)
+	// modules: a binding's name in this file, when it is imported under another name (Generator.nameIn)
 	public var bind:Null<Sym->String> = null;
-	// an accessor's call as its property's family has it (Accessors.accessorEx)
 	public var accessor:Null<(TClassField, Ex, Bool)->Ex> = null;
-	// a property's storage as its family has it (Accessors.backedEx)
 	public var backed:Null<(TClassField, Ex)->Ex> = null;
-	// (-D js-source-map) the map the printed text is marked for (SourceMap)
 	public var smap:Null<SourceMap> = null;
-	// (-D hxmc.js.hot) the generator's #private fields as fields of symbols: a patch's methods are of a class of their
-	// own, which a #private name is not of (Hot)
+	// hot reload: #private fields become symbol-keyed fields, because a patch's methods live in another class, which
+	// cannot reach the original's #private names (Hot)
 	public var hot = false;
 
 	inline function fname(n:String, ns:Ns):String return fieldName == null ? n : fieldName(n, ns);
 
-	// a source map's marker of pos (and of the name printed after it, renamed), or nothing
+	// a source map marker for pos, and for the renamed name printed after it; empty without a map
 	inline function mark(pos:Null<core.Globals.Pos>, ?name:String):String return smap == null ? "" : smap.mark(pos, name);
 
 	public function new(tight = false) {
@@ -123,7 +120,6 @@ class Printer {
 
 	public function toString() return buf.toString();
 
-	// a printer of a part of this one's output
 	function sub(tight:Bool):Printer {
 		var p = new Printer(tight);
 		p.types = types;
@@ -138,7 +134,6 @@ class Printer {
 		return p;
 	}
 
-	// a separator with the spaces around it, or without them (tight)
 	inline function sp(s:String):String return tight ? s.trim() : s;
 
 	inline function nl():String return tight ? "" : "\n";
@@ -161,7 +156,6 @@ class Printer {
 			for (s in body) statement(s);
 			return;
 		}
-		// (tight: consecutive declarations as one, `let a=1,b=2;`)
 		var i = 0;
 		while (i < body.length) switch body[i].def {
 			case SVar(_, d):
@@ -185,7 +179,6 @@ class Printer {
 	function decls(kind:VarKind, decls:Array<Decl>):String
 		return (kind == VConst && !tight ? "const " : "let ") + [for (d in decls) d.name.name + typeOf(d.name) + (d.init == null ? "" : sp(" = ") + expr(d.init, ASSIGN))].join(sp(", "));
 
-	// (TypeScript) a name's declared type
 	function typeOf(s:Sym):String return types == null || s.type == null ? "" : ": " + types.type(s.type);
 
 	public function statement(s:St):Void {
@@ -198,8 +191,8 @@ class Printer {
 				return;
 			case _:
 		}
-		// (TypeScript: a statement with untyped code unchecked, each of its lines; not where a line may be in a
-		// template literal's)
+		// TypeScript: put `// @ts-ignore` before each line of a statement with untyped code. Not when a line may be inside a
+		// template literal.
 		if (types != null && s.def.match(SExpr(_) | SVar(_) | SReturn(_) | SThrow(_)) && hasRaw(s)) {
 			var p = sub(tight);
 			p.indent = indent;
@@ -221,7 +214,7 @@ class Printer {
 		function walk(e:Ex) {
 			if (found || e == null) return;
 			switch e.def {
-				// (but a name, a path, a call of one: what TypeScript checks as it does any other)
+				// a name, a path or a call of one: TypeScript checks these like other code
 				case ERaw(parts) if (isPlainCall([for (p in parts) switch p {
 						case RText(s): s;
 						case RValue(_): "\x01";
@@ -240,7 +233,6 @@ class Printer {
 				case EIndex(a, b) | EBinary(_, a, b) | EAssign(_, a, b): walk(a); walk(b);
 				case ECall(f, args) | ENew(f, args): walk(f); for (x in args) walk(x);
 				case ECond(c, a, b): walk(c); walk(a); walk(b);
-				// (a function's statements: each its own)
 				case _:
 			}
 		}
@@ -253,11 +245,11 @@ class Printer {
 	}
 
 	function statementOnly(s:St):Void {
-		// (its mapping: where its text starts, past the indentation)
+		// map the statement where its text starts, after the indentation
 		if (smap != null) buf.add(mark(s.pos));
 		switch s.def {
 			case SExpr(e = {def: ERaw(_)}):
-				// (untyped code: a line of its own, it may end in a comment or rely on one)
+				// untyped code gets a line of its own, since it may end in a comment or rely on one
 				var code = exprStatement(e);
 				var end = code.endsWith("}") || code.endsWith("{") || code.endsWith(";") ? "" : ";";
 				buf.add(tabs(indent) + code + end + "\n");
@@ -321,7 +313,6 @@ class Printer {
 					var last = head.length - 1;
 					for (i in 0...last) head[i] += comment(i);
 					switch c.body {
-						// (a block: `case 0: {`)
 						case [{def: SBlock(b)}]:
 							buf.add(head.join(nl()) + sp(" {") + comment(last) + nl());
 							nested(b);
@@ -397,7 +388,6 @@ class Printer {
 			return;
 		}
 		if (tight) {
-			// (no `;` before `}`)
 			var p = sub(true);
 			p.statements(body);
 			var s = p.toString();
@@ -409,7 +399,6 @@ class Printer {
 		buf.add(tabs(indent) + "}");
 	}
 
-	// a block as a string, at the current indentation
 	function blockString(body:Array<St>):String {
 		var p = sub(tight);
 		p.indent = indent;
@@ -471,9 +460,9 @@ class Printer {
 			case EUpdate(_, prefix, _): prefix ? UNARY : POSTFIX;
 			case ENew(_) | ECall(_) | EMember(_) | EField(_) | EPrivate(_) | EFriend(_) | EIndex(_) | EImport(_): CALL;
 			case ENum(s) if (s.startsWith("-")): UNARY;
-			// (untyped code: its precedence unknown, but for a name or a path)
+			// untyped code: precedence unknown, except for a name or a path
 			case ERaw([RText(s)]) if (isPath(s)): PRIMARY;
-			// (a call of a method of its first value: `{0}.charCodeAt({1})`)
+			// a method call on its first value: `{0}.charCodeAt({1})`
 			case ERaw(parts) if (isMethodCall([for (p in parts) switch p {
 					case RText(s): s;
 					case RValue(_): "\x01";
@@ -483,7 +472,6 @@ class Printer {
 		}
 	}
 
-	// a reference as what it is (Generator.refEx)
 	function deref(e:Ex):Ex return switch e.def {
 		case ERef(r): ref(r, e.pos);
 		case EAccessor(a, c, d): deref(accessor == null ? c : accessor(a, c, d));
@@ -494,7 +482,7 @@ class Printer {
 	function paren(e:Ex, min:Int):String {
 		e = deref(e);
 		var s = exprRaw(e);
-		// (a renamed binding: its own name)
+		// a renamed binding maps to its original name
 		var m = smap == null ? "" : switch e.def {
 			case EId(sym) if (sym.name != sym.hint): mark(e.pos, sym.hint);
 			case _: mark(e.pos);
@@ -502,18 +490,17 @@ class Printer {
 		return (tight && e.def.match(EBool(_)) ? UNARY : precOf(e)) < min ? "(" + m + s + ")" : m + s;
 	}
 
-	// e where an expression of at least precedence `min` may stand
 	public function expr(e:Ex, min:Int):String return paren(e, min);
 
 	static inline function word(c:String):Bool return c.length == 1 && identPart(StringTools.fastCodeAt(c, 0));
 
-	// a binary operator between its operands: spaced, or (tight) where tokens would merge (`a - -b`, `x in y`)
+	// a binary operator: spaced, or in tight output only where tokens would merge (`a - -b`, `x in y`)
 	function binary(sa:String, op:String, sb:String):String {
 		if (!tight) return sa + " " + op + " " + sb;
 		var l = SourceMap.last(sa), r = SourceMap.first(sb);
 		var before = word(op.charAt(0)) && word(l) || (op.charAt(0) == "+" || op.charAt(0) == "-") && l == op.charAt(0);
 		var after = word(op.charAt(op.length - 1)) && word(r) || (op.charAt(op.length - 1) == "+" || op.charAt(op.length - 1) == "-") && r == op.charAt(op.length - 1);
-		// (`<!--` would start a comment in a classic script)
+		// `<!--` would start a comment in a classic script
 		if (op == "<" && r == "!") after = true;
 		return sa + (before ? " " : "") + op + (after ? " " : "") + sb;
 	}
@@ -562,7 +549,7 @@ class Printer {
 			case EIndex(o, k): object(o) + "[" + expr(k, SEQ) + "]";
 			case ECall(f, args): callee(f) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";
 			case ENew(c, args): "new " + newCallee(c) + "(" + [for (a in args) expr(a, ASSIGN)].join(sp(", ")) + ")";
-			// (TypeScript: `!null`, which it rejects however cast, is true)
+			// TypeScript rejects `!null` however it is cast, so print `true`
 			case EUnary("!", {def: ENull}) if (types != null): "true";
 			case EUnary(op, x):
 				var s = paren(x, UNARY);
@@ -574,7 +561,7 @@ class Printer {
 				var p = binaryPrec(op);
 				var sa = op == "**" ? paren(a, p + 1) : paren(a, p);
 				var sb = op == "**" ? paren(b, p) : paren(b, p + 1);
-				// (`??` with `||` or `&&` beside it: parentheses, which JavaScript requires)
+				// JavaScript requires parentheses when `??` is mixed with `||` or `&&`
 				if (op == "??" || op == "||" || op == "&&") {
 					inline function mixes(x:Ex) return switch x.def {
 						case EBinary(o, _, _): (op == "??") != (o == "??") && (o == "??" || o == "||" || o == "&&");
@@ -591,7 +578,7 @@ class Printer {
 			case EAs(x): types == null ? exprRaw(x) : "(" + paren(x, UNARY) + " as any)";
 			case EAsType(x, t): types == null ? exprRaw(x) : paren(x, REL) + " as " + t;
 			case ECastTo(x, t): types == null ? exprRaw(x) : "(" + paren(x, REL) + " as " + types.type(t) + ")";
-			// (a type TypeScript cannot write, `any`: as `any`)
+			// a type TypeScript cannot write comes back as `any`: use plain `as any`
 			case EReinterpret(x, t): types == null ? exprRaw(x) : {
 				var s = types.type(t);
 				"(" + paren(x, REL) + (s == "any" ? " as any)" : " as unknown as " + s + ")");
@@ -602,8 +589,8 @@ class Printer {
 				var s = splitImport(file);
 				var params = s.pattern == "" ? [] : [new Sym(SLocal, s.pattern)];
 				s.load + ".then(" + fn({params: params, rest: false, arrow: true, body: f.body, contextual: true}) + ")";
-			// (TypeScript: untyped code's path, its members unchecked, as Haxe has them: `Error.prepareStackTrace`, V8's)
-			// (its head a meta-property, `import.meta`, `new.target`: not a value without its member)
+			// TypeScript: an untyped path like V8's `Error.prepareStackTrace` goes unchecked by casting its head to `any`.
+			// A meta-property (`import.meta`, `new.target`) is not a value on its own, so the head includes its member.
 			case ERaw([RText(s)]) if (types != null && s.indexOf(".") > 0 && isPath(s) && !StringTools.startsWith(s, "$hx.")):
 				var i = s.indexOf(".");
 				if (StringTools.startsWith(s, "import.meta") || StringTools.startsWith(s, "new.target")) i = s.indexOf(".", i + 1);
@@ -612,7 +599,6 @@ class Printer {
 				var b = new StringBuf();
 				for (i in 0...parts.length) switch parts[i] {
 					case RText(s): b.add(s);
-					// (before `.`, `[` or `(`: what a member or a call takes)
 					case RValue(e):
 						var next = i + 1 < parts.length ? switch parts[i + 1] {
 							case RText(s): s.charAt(0);
@@ -627,9 +613,9 @@ class Printer {
 	function object(o:Ex):String {
 		o = deref(o);
 		return switch o.def {
-			// (TypeScript: `null` used as an object, which Haxe types and TypeScript rejects)
+			// TypeScript rejects `null` used as an object, though Haxe allows it
 			case ENull if (types != null): "(null as any)";
-			// (and `{}`, whose fields Haxe's optional ones are)
+			// and `{}`, when read for Haxe's optional fields
 			case EObject([]) if (types != null): "({} as any)";
 			case ENum(_): "(" + exprRaw(o) + ")";
 			case EFn(_) | EClass(_) | EObject(_): "(" + exprRaw(o) + ")";
@@ -646,7 +632,7 @@ class Printer {
 		}
 	}
 
-	// (a callee with a call in it: parenthesized, or `new` would take that call's arguments)
+	// parenthesize a callee that contains a call, or `new` would take that call's arguments
 	function newCallee(c:Ex):String {
 		c = deref(c);
 		function plain(e:Ex):Bool return switch e.def {
@@ -669,7 +655,7 @@ class Printer {
 		}
 	}
 
-	// (pos: where a renamed field's name maps to, its own name, SourceMap)
+	// pos: where a renamed field's name maps to in the source map
 	function key(k:Key, ?pos:core.Globals.Pos):String {
 		return switch k {
 			case KName(s): s;
@@ -682,10 +668,9 @@ class Printer {
 		}
 	}
 
-	// (hot) a #private field's symbol: one of its name, which a class's own and its patches' share
+	// hot: a #private field's symbol, shared by name between a class and its patches
 	static function privateSymbol(name:String):String return "Symbol.for(" + quote("hxmc.private." + name) + ")";
 
-	// (TypeScript) f's type parameters in scope while it prints
 	function withParams<R>(tparams:Null<core.TType.TypeParams>, print:Void->R):R {
 		if (types == null || tparams == null || tparams.length == 0) return print();
 		var outer = types.scope;
@@ -695,7 +680,7 @@ class Printer {
 		return r;
 	}
 
-	// `(a, b)`; TypeScript: `<T>(this: any, a: A, b?: B): R` (ret: with its return type)
+	// `(a, b)`; TypeScript: `<T>(this: any, a: A, b?: B): R` (ret: include the return type)
 	function signature(f:Fn, ret:Bool):String {
 		var ps = [for (i in 0...f.params.length) {
 			var rest = f.rest && i == f.params.length - 1;
@@ -732,7 +717,7 @@ class Printer {
 		}
 	});
 
-	// (TypeScript: the call with the enum's declaration as its type argument, then its types)
+	// TypeScript: the call takes the enum's declaration as a type argument, followed by the enum's types
 	function enumDecl(name:Sym, call:Ex, en:TEnum, index:Sym, exported:Bool) {
 		var exp = exported ? "export " : "";
 		if (types == null) {
@@ -749,9 +734,9 @@ class Printer {
 		}
 	}
 
-	// (TypeScript) a class's interfaces, where TypeScript has them only by their module (`import("./b/I.ts").I`, the name being
-	// another's in the file), which `implements` cannot name: an alias of each, declared before the class; one TypeScript has
-	// as `any` (an extern's), left out
+	// TypeScript: `implements` cannot name an interface known only by module (`import("./b/I.ts").I`, when the name is
+	// taken in this file). Such interfaces get a type alias declared before the class. Those typed `any` (externs') are
+	// left out.
 	var implNames:Null<Array<Null<String>>> = null;
 
 	function implementsAliases(c:ClassDecl) {
@@ -781,7 +766,7 @@ class Printer {
 	public function classDecl(c:ClassDecl):String {
 		var b = new StringBuf();
 		var tps = types != null && c.tparams != null ? c.tparams : null;
-		// (a static's: without the class's type parameters, which TypeScript does not let it name)
+		// statics cannot name the class's type parameters in TypeScript
 		var outer = types == null ? null : types.scope;
 		return withParams(tps, () -> {
 			b.add((types != null && c.isAbstract == true ? "abstract " : "") + "class " + c.name.name);
@@ -818,7 +803,7 @@ class Printer {
 		case _: false;
 	}
 
-	// (ro: `readonly `, TypeScript's, after `static`)
+	// ro: TypeScript's `readonly `, after `static`
 	function member(b:StringBuf, m:Member, t:String, mods:String, ro = "") {
 		switch m {
 			case MField(k, v, isStatic, type):

@@ -19,8 +19,8 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
-// hxmc: upstream's std/js/_std/Reflect.hx for -D hxmc.js=es: a property's accessor methods are in its class's
-// metadata (js.Boot); a property that is a JavaScript accessor has none
+// hxmc: upstream's std/js/_std/Reflect.hx, changed for hxmc's ES output. Accessor method names come from class
+// metadata. Properties emitted as JavaScript accessors have none.
 @:coreApi class Reflect {
 	@:pure
 	public inline static function hasField(o:Dynamic, field:String):Bool {
@@ -45,7 +45,7 @@
 			null) else if ((tmp = accessor(o, "get_" + field)) != null) o[tmp]() else callable(o[field]);
 	}
 
-	// (an enum's constructor, which only `new` constructs: a function constructing, as Haxe calls it)
+	// Enum constructors are classes and need `new`, so wrap them in a plain function.
 	static function callable(v:Dynamic):Dynamic {
 		return js.Syntax.typeof(v) == "function" && js.Syntax.instanceof(v.prototype, js.Hx.EnumValue) ? js.Syntax.code("(...a) => new {0}(...a)", v) : v;
 	}
@@ -58,7 +58,6 @@
 			o[field] = __define_feature__("Reflect.setProperty", value);
 	}
 
-	// the method of a class's static property (o a class), or of an instance's (o an instance)
 	static function accessor(o:Dynamic, name:String):Null<String> {
 		var m = js.Boot.__meta(o);
 		if (m != null)
@@ -73,14 +72,13 @@
 		return null;
 	}
 
-	// (an enum's constructor: constructed)
 	public static function callMethod(o:Dynamic, func:haxe.Constraints.Function, args:Array<Dynamic>):Dynamic {
 		if (js.Syntax.instanceof((cast func).prototype, js.Hx.EnumValue))
 			return js.Syntax.code("new {0}(...{1})", func, args);
 		return (cast func : js.lib.Function).apply(o, args);
 	}
 
-	// (own enumerable fields: the runtime's are under symbols, which it skips)
+	// Runtime data is under symbols, which Object.keys skips.
 	public static function fields(o:Dynamic):Array<String> {
 		return o == null ? [] : js.lib.Object.keys(o);
 	}

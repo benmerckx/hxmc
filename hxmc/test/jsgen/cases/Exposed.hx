@@ -1,4 +1,4 @@
-// @:expose, and what `-D dts` declares of it (`<output>.d.ts`, the es-dts variant: checked with tsc where JsGenCheck has
+// @:expose, and what `-D js.dts` declares of it (`<output>.d.ts`, the es-dts variant: checked with tsc where JsGenCheck has
 // one): an exposed class (its public API, its unexposed ancestor's, properties as JavaScript has them, `readonly` where
 // only the class writes), an exposed static function and variable, under a path and at the top level
 // dts has: declare namespace lib.shapes {

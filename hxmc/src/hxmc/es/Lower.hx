@@ -16,75 +16,64 @@ import hxmc.es.Es;
 
 using core.ds.VectorTools;
 
-// What a lowering needs from the program, which it may not change (lowerings run in parallel): its answers are
-// references (Ref) Generator resolves as it prints, and what the lowering used, recorded (Lowering, which Generator replays
-// in the program's order once all are lowered: the files' imports, the runtime's parts, the names in use).
+// What a lowering may ask of the program. Lowerings run in parallel, so answers are references (Ref) resolved when
+// printing, and uses are recorded for Generator to replay in program order.
 interface Resolve {
-	// a type as a value (its binding, an extern's native path)
 	function type(t:ModuleType, p:Pos):Ex;
-	// a type found by its path (js.Boot, haxe.Log), as a value
 	function typeByPath(pack:Array<String>, name:String, p:Pos):Ex;
 	function moduleField(m:ModuleDef, f:TClassField, p:Pos):Ex;
-	// `$hx.<name>`, the runtime's
 	function rt(name:String):Ex;
-	// an enum value's index's key: `$hx.index`, TypeScript's binding of it
+	// the key of an enum value's index (`$hx.index`)
 	function index():Ex;
-	// an untyped name (TIdent, js.Syntax.construct's): a global, or one of Genjs's runtime names
+	// an untyped name: a global, or one of Genjs's runtime names
 	function ident(name:String):Ex;
-	// untyped code's text: Genjs's runtime names in it replaced by the runtime's
+	// untyped code with Genjs's runtime names replaced
 	function rawText(code:String):String;
 	function feature(f:String):Bool;
-	// a static field the code uses, by its dot path (what reflection the program needs: Rtti)
+	// records a static field the code uses, so reflection data (Rtti) can be kept
 	function refer(path:String):Void;
-	// whether c is an extern of the std's (TypeScript: not declared by _externs.d.ts)
+	// std externs are not declared in _externs.d.ts
 	function stdExtern(c:TClass):Bool;
-	// the split (js.Bundle.split) e calls, if it calls one
 	function split(e:TExpr):Null<Splits.SplitPoint>;
-	// a split's key in the runtime's table of their files (its name, its number when minified)
+	// a split's key in the runtime's table of files (a number when minified)
 	function splitKey(name:String):Ex;
-	// (modules) the file of a split's code, which is lowered where it is called, its bindings that file's: f's value
+	// with js.mode=modules a split's code is lowered at its call site, as part of the split's own file
 	function inSplit<R>(s:Splits.SplitPoint, f:Int->R):R;
-	// whether a split's code is where it is called (modules), not in a file the runtime loads
 	function splitsInline():Bool;
-	// a field's code (e) begins (its locals are named apart from other fields', minified; FieldNames reads it), a local of it
+	// Marks the start of a field's code. Minified locals are named apart per field (FieldNames).
 	function enterScope(e:TExpr):Void;
 	function declare(s:Sym):Void;
-	// whether the output is TypeScript (casts where Haxe accepted what TypeScript would not)
 	function ts():Bool;
-	// (TypeScript) an abstract's object of its implementation, as a value (an enum abstract's values: `A.X`)
+	// an abstract's implementation object, for enum abstract values like `A.X`
 	function abstractValue(a:TAbstract, p:Pos):Ex;
-	// (Properties) a call of a method of an accessor's name (args: its arguments; discarded: its value used for nothing), one
-	// taken as a value; a field's name read dynamically; a string constant
+	// Uses that Properties needs to decide which properties can change.
 	function accessorCall(a:TClassField, args:Int, discarded:Bool):Void;
 	function accessorTaken(a:TClassField):Void;
 	function dynamicName(n:String):Void;
 	function stringConst(s:String):Void;
-	// (Properties) a property's storage read or written by the code of class `by` (null: code outside any class's body)
+	// `by` is null for code outside any class body
 	function storage(p:TClassField, by:Null<TClass>):Void;
-	// (Properties) a value reflection reads the fields of (Reflect.fields, JSON.stringify: FieldNames.READS), of its type
+	// a type whose fields reflection reads (FieldNames.READS)
 	function reflected(t:T):Void;
 }
 
-// A typed expression (post-filter) as JavaScript. Decides what depends on the code alone: arrows (a function
-// without its own `this`, `super`, `arguments`), `this` for `_gthis` where only arrows use it, `const` for
-// locals never assigned again, statements where a value is expected (in place where assigned, declared or
-// returned, else an arrow called in place), enums (`new E.C(...)`, `x[$hx.index]`, parameters by name).
+// Lowers a typed expression to the JavaScript AST (Es). Decisions that depend only on the code are made here, such
+// as arrows, `const`, statements used as values, and how enums are written.
 class Lower {
 	final com:Gctx;
 	final r:Resolve;
 	final locals = new Map<Int, Sym>();
 	// locals assigned after their declaration (`let`)
 	var assigned = new Map<Int, Bool>();
-	// (TypeScript) locals of opaque abstracts computed with (`x++`, `x |= y`): `any`
+	// opaque abstract locals used with `x++` or `x |= y`, typed `any`
 	final computed = new Map<Int, Bool>();
-	// locals that are `this` (`_gthis` where only arrows use it)
+	// `_gthis` locals printed as `this`
 	final thisAliases = new Map<Int, Bool>();
 	var catchVars:Array<Ex> = [];
-	// (TypeScript) whether to cast, the class whose code it is (what it may read of others' protected fields), the
-	// return type of the function lowered
+	// `cls` decides which protected fields the code may read in TypeScript
 	final ts:Bool;
 	public var cls:Null<TClass> = null;
-	// (TypeScript) the class whose constructor is lowered (`readonly` fields written there as they are), the functions' depth
+	// `readonly` fields may be written directly in their own class's constructor
 	public var ctorOf:Null<TClass> = null;
 	var depth = 0;
 	var retType:Null<T> = null;
@@ -95,21 +84,20 @@ class Lower {
 		this.ts = r.ts();
 	}
 
-	// a static's name in the output: an abstract's constructor's `new` (`A.new(...)`, as Haxe writes `new A(...)`; the
-	// typer's `_hx_new`)
+	// An abstract's constructor is the static `new`, called as `A.new(...)`.
 	public static function staticName(c:TClass, f:TClassField):String
 		return c.clKind.match(KAbstractImpl(_)) && hasClassFieldFlag(f, CfAbstractConstructor) ? "new" : f.cfName;
 
 	// ------------------------------------------------------------------ entry points
 
-	// a field's code (method, initializer, `__init__`, the main expression): what it assigns first
+	// Runs on each field's code before lowering it, to find which locals are reassigned.
 	public function prepare(e:TExpr) {
 		r.enterScope(e);
 		function walk(e:TExpr) {
 			switch e.eexpr {
 				case TBinop(OpAssign | OpAssignOp(_), {eexpr: TLocal(v)}, _) | TUnop(Increment | Decrement, _, {eexpr: TLocal(v)}):
 					assigned.set(v.vId, true);
-					// (TypeScript: computed with, an opaque abstract's local is `any`: `(x as any)` is no target)
+					// `(x as any)++` is not a valid target, so the local itself is typed `any`
 					if (ts && !e.eexpr.match(TBinop(OpAssign, _, _)) && Casts.opaque(v.vType)) computed.set(v.vId, true);
 				case _:
 			}
@@ -118,7 +106,6 @@ class Lower {
 		walk(e);
 	}
 
-	// t: the function's type (its optional arguments), tparams: a method's type parameters
 	public function func(f:TFunc, canArrow:Bool, p:Pos, ?t:T, ?tparams:TypeParams):Fn {
 		depth++;
 		var r = funcIn(f, canArrow, p, t, tparams);
@@ -132,7 +119,7 @@ class Lower {
 		var n = f.tfArgs.length;
 		var last = n > 0 ? f.tfArgs[n - 1] : null;
 		var rest = last != null && last.defaultValue == null && ExtType.isRest(follow(last.variable.vType));
-		// (TypeScript: optional from the first one with a default or optional in its type, nothing required after it)
+		// TypeScript allows no required argument after an optional one
 		var optFrom:Null<Int> = null;
 		var sig = t == null ? null : switch follow(t) {
 			case TFun(s): s;
@@ -144,10 +131,10 @@ class Lower {
 		var oldRet = retType;
 		retType = f.tfType;
 		var body:Array<St> = [];
-		// (a default: `a ??= v`, Haxe's (a null argument takes it too))
+		// `a ??= v`, because in Haxe a null argument also takes the default
 		for (a in f.tfArgs) switch a.defaultValue {
 			case null | {eexpr: TConst(TNull)}:
-			// (TypeScript: an enum abstract's value by its name, `A.X`, as the argument's type has it; else cast where needed)
+			// an enum abstract default is written by name (`A.X`)
 			case d:
 				var v = d.eexpr.match(TConst(_)) && Casts.enumOfValue(a.variable.vType) != null ? expr({eexpr: d.eexpr, etype: a.variable.vType, epos: d.epos}) : as(expr(d), d.etype, a.variable.vType);
 				body.push(st(SExpr(ex(EAssign("??=", ex(EId(local(a.variable))), v)))));
@@ -180,9 +167,8 @@ class Lower {
 
 	// ------------------------------------------------------------------ (TypeScript) narrowing
 
-	// what the tests on a local enum value's index established, as TypeScript narrows by them: the indexes it may
-	// have; `dead`: TypeScript has it as `never` (a test Haxe's matcher repeats where an enclosing one decided it), its
-	// index and arguments read as `any`
+	// The indexes a local enum value may still have, following TypeScript's narrowing. A `dead` local is `never` to
+	// TypeScript (the matcher repeated a test an outer one decided), so its index and arguments are read as `any`.
 	var possible = new Map<Int, Array<Int>>();
 	var dead = new Map<Int, Bool>();
 
@@ -230,7 +216,7 @@ class Lower {
 		}
 	}
 
-	// f with v known to have one of `set` (none: dead), as it was after
+	// runs f with v narrowed to `set` (null or empty means dead), then restores the old state
 	function knowing<R>(v:TVar, set:Null<Array<Int>>, f:Void->R):R {
 		var id = v.vId;
 		var oldP = possible.get(id), oldD = dead.exists(id);
@@ -241,10 +227,9 @@ class Lower {
 		return r;
 	}
 
-	// a condition, what follows where it holds (`yes`) and where not (`no`), each knowing what it established
+	// lowers a condition and its branches, each branch knowing what the test established
 	function narrowing<R>(c:TExpr, yes:Void->R, no:Null<Void->R>):{c:Ex, yes:R, no:Null<R>} {
-		// (TypeScript: a field tested against a constant, which TypeScript has as that value where the test holds: decided
-		// there, as a switch's case decides it)
+		// TypeScript narrows a field compared with a constant inside the branch, just like a switch case
 		var key = ts ? switch Texpr.skip(c).eexpr {
 			case TBinop(OpEq, x, {eexpr: TConst(_)}) | TBinop(OpEq, {eexpr: TConst(_)}, x): fieldKey(x);
 			case _: null;
@@ -261,7 +246,7 @@ class Lower {
 		var t = indexTest(c);
 		if (t == null || dead.exists(t.v.vId)) return {c: expr(c), yes: yes(), no: no == null ? null : no()};
 		var set = possibleOf(t.v);
-		// (decided already: the test as `any`, TypeScript would find it has no overlap)
+		// already decided: TypeScript would report no overlap, so the test reads the value as `any`
 		if (!set.contains(t.k)) return {c: knowing(t.v, null, () -> expr(c)), yes: knowing(t.v, null, yes), no: no == null ? null : no()};
 		return {
 			c: expr(c),
@@ -279,12 +264,12 @@ class Lower {
 			s.type = computed.exists(v.vId) ? TDynamic(null) : v.vType;
 			locals.set(v.vId, s);
 		}
-		// (each time: a local may be used by the code of two fields, filters.ES6Ctors' constructors)
+		// on every use, because filters.ES6Ctors can share a local between two fields
 		r.declare(s);
 		return s;
 	}
 
-	// globals a local would hide from untyped code (Genjs's kwds2): escaped where declared
+	// globals a local would hide from untyped code (Genjs's kwds2), so such locals are renamed
 	static final GLOBALS = [
 		for (s in [
 			"Infinity", "NaN", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape", "eval", "isFinite", "isNaN",
@@ -295,7 +280,7 @@ class Lower {
 
 	public function localNames():Array<String> return [for (s in locals) s.name];
 
-	// `var _gthis = this` in e's top-level statements whose every use is in arrows (or none): `this`
+	// `var _gthis = this` becomes plain `this` when every use is inside arrows
 	function aliasThis(e:TExpr) {
 		var candidates = new Map<Int, Bool>();
 		function find(e:TExpr) switch e.eexpr {
@@ -307,7 +292,7 @@ class Lower {
 		if (!candidates.iterator().hasNext()) return;
 		var bad = new Map<Int, Bool>();
 		function walk(e:TExpr, ownThis:Bool) {
-			// (a split's initializer: in a file of its own, `this` a capture)
+			// a split's initializer runs in its own file, so `this` there must be captured
 			if (r.split(e) != null) {
 				Texpr.iter(x -> walk(x, true), e);
 				return;
@@ -365,14 +350,13 @@ class Lower {
 				stmt(distribute(init, x -> mk(TBinop(OpAssign, target, x), v.vType, x.epos)), out);
 			case TVar(v, init):
 				var kind = init != null && !assigned.exists(v.vId) ? VConst : VLet;
-				// (TypeScript: a copy of a local enum value knows what it does)
+				// a copy of a narrowed enum local is narrowed too
 				var from = ts && init != null && narrowable(mk(TLocal(v), v.vType, p)) ? enumLocal(init) : null;
 				if (from != null) {
 					if (dead.exists(from.vId)) dead.set(v.vId, true);
 					if (possible.exists(from.vId)) possible.set(v.vId, possible.get(from.vId));
 				}
-				// (TypeScript: a local's value as it has the local declared, an inlined abstract's `this` (Haxe: its underlying
-				// type, Any) the abstract's)
+				// Use the source local's declared type, so an inlined abstract's `this` keeps the abstract type.
 				var seen = init == null ? null : switch Texpr.skip(init).eexpr {
 					case TLocal(w) if (ts): w.vType;
 					case _: init.etype;
@@ -410,7 +394,6 @@ class Lower {
 				push(STry(b, v, h));
 			case TFunction(_):
 				push(SExpr(expr(e)));
-			// (a value alone does nothing)
 			case TConst(_) | TLocal(_) | TTypeExpr(_):
 			case TObjectDecl(fields):
 				for (f in fields) stmt(f.expr, out);
@@ -422,7 +405,7 @@ class Lower {
 				if (r.feature(f)) stmt(el[1], out) else if (el.length > 2) stmt(el[2], out);
 			case TCall({eexpr: TField(_, FStatic({clPath: {pack: ["js"], name: "Lib"}}, {cfName: "rethrow"}))}, []) if (catchVars.length > 0):
 				push(SThrow(catchVars[0]));
-			// (an accessor's call whose value nothing uses: a property's write may be `o.x = v`, Properties)
+			// an accessor call whose result is unused may become `o.x = v`
 			case TCall(callee, args) if (accessorOf(callee) != null && r.split(e) == null):
 				push(SExpr(call(e, callee, args, true)));
 			case _:
@@ -430,7 +413,6 @@ class Lower {
 		}
 	}
 
-	// how often e names v
 	static function uses(v:TVar, e:TExpr):Int {
 		var n = 0;
 		function walk(e:TExpr) {
@@ -451,7 +433,6 @@ class Lower {
 		return n;
 	}
 
-	// whether e names a local other than x by x's name
 	static function namesLike(e:TExpr, x:TVar):Bool {
 		var found = false;
 		function walk(e:TExpr) {
@@ -467,15 +448,15 @@ class Lower {
 
 	static function generated(v:TVar):Bool return v.vKind.match(VGenerated) || StringTools.startsWith(v.vName, "_g");
 
-	// the filters' loops (for `for (x in array)`, `for (i in a...b)`) at el[i], as they were: `for (const x of a)`,
-	// `for (let i = a; i < b; i++)`, where the counters are used for nothing else; the statements used (0: none)
+	// Turns the filters' expansion of `for (x in array)` and `for (i in a...b)` back into `for (const x of a)` and
+	// `for (let i = a; i < b; i++)`, when the counters have no other use. Returns how many statements it consumed.
 	function loop(el:haxe.ds.Vector<TExpr>, i:Int, out:Array<St>):Int {
 		var g = switch el[i].eexpr {
 			case TVar(v, {eexpr: TConst(_) | TLocal(_)}) if (generated(v)): v;
 			case TVar(v, _) if (generated(v)): v;
 			case _: return 0;
 		}
-		// (an end, or the array: a local of its own, `_g1`)
+		// optional `_g1`, holding the array or the end bound
 		var g1:Null<TVar> = null, g1Init:Null<TExpr> = null, j = i + 1;
 		if (j < el.length) switch el[j].eexpr {
 			case TVar(v, init) if (generated(v) && init != null):
@@ -495,7 +476,6 @@ class Lower {
 			return b;
 		}
 		inline function unusedAfter(v:TVar) return usesIn(v, el, j + 1) == 0;
-		// (the condition: in parentheses)
 		var loopExpr = switch el[j].eexpr {
 			case TWhile(cond, body, flag): mk(TWhile(Texpr.skip(cond), body, flag), el[j].etype, el[j].epos);
 			case _: return 0;
@@ -513,7 +493,7 @@ class Lower {
 				var ownArray = g1 != null && g1.vId == a.vId;
 				if (!ownArray && (g1 != null || assigned.exists(a.vId))) return 0;
 				if (usesIn(g, body, 2) != 0 || usesIn(a, body, 2) != 0 && ownArray || !unusedAfter(g) || (ownArray && !unusedAfter(a))) return 0;
-				// (not where what it iterates names a local by the loop variable's name: in its scope, not yet initialized)
+				// The iterated expression is inside the loop variable's scope, where a local of the same name is not yet initialized.
 				if (namesLike(ownArray ? g1Init : mk(TLocal(a), a.vType, el[j].epos), x)) return 0;
 				var of = ownArray ? expr(g1Init) : ex(EId(local(a)));
 				out.push(st(SForOf(assigned.exists(x.vId) ? VLet : VConst, local(x), of, rest(body, 2)), el[j].epos));
@@ -530,7 +510,7 @@ class Lower {
 				var test = switch end.eexpr {
 					case TLocal(e) if (g1 != null && e.vId == g1.vId):
 						if (usesIn(g1, body, 0) != 0 || !unusedAfter(g1)) return 0;
-						// (an end that cannot change: itself; else evaluated once, as Haxe does)
+						// an end that cannot change is used directly, otherwise it is evaluated once as in Haxe
 						switch g1Init.eexpr {
 							case TConst(_): expr(g1Init);
 							case TLocal(l) if (!assigned.exists(l.vId)): expr(g1Init);
@@ -548,8 +528,8 @@ class Lower {
 		}
 	}
 
-	// (TypeScript) the fields of locals a switch is on, in its cases: a test of one against a constant there is one TypeScript
-	// finds decided (the matcher's `switch (a.length) { case 0: if (a.length == 3)`)
+	// Fields an enclosing switch or test has decided. TypeScript reports a second test of one against a constant as
+	// impossible, as in the matcher's `switch (a.length) { case 0: if (a.length == 3)`.
 	final decided = new Map<String, Bool>();
 
 	static function fieldKey(e:TExpr):Null<String> return switch Texpr.skip(e).eexpr {
@@ -570,8 +550,7 @@ class Lower {
 	}
 
 	function switchStatement(sw:TSwitch):StDef {
-		// (TypeScript: on a local enum value's index, each case knowing it; a case decided already (an enclosing test's):
-		// all as `any`, TypeScript would find it can't be)
+		// Each case narrows the local enum. If an outer test ruled a case out, it all reads as `any` instead.
 		var v = switch Texpr.skip(sw.switchSubject).eexpr {
 			case TEnumIndex(x) if (ts): enumLocal(x);
 			case _: null;
@@ -585,20 +564,18 @@ class Lower {
 		if (v != null && set == null && !dead.exists(v.vId)) return knowing(v, null, () -> switchStatement(sw));
 		inline function knowingCase<R>(vals:Array<Int>, f:Void->R):R return v == null || dead.exists(v.vId) ? f() : knowing(v, vals, f);
 		var on = expr(sw.switchSubject);
-		// (TypeScript: on an enum abstract's value, its cases its values by name, `case A.X:`, each of a type of its own)
+		// on an enum abstract, cases are written by name (`case A.X:`)
 		var enumOf = ts ? Casts.enumCases(sw.switchSubject.etype) : null;
 		if (enumOf != null && !Lambda.foreach(sw.switchCases.toArray(), c -> Lambda.foreach(c.casePatterns.toArray(), p -> Casts.enumName(enumOf, p) != null)))
 			enumOf = null;
 		function test(p:TExpr):Ex return if (p.eexpr.match(TConst(TNull))) ex(ENull) else if (enumOf != null)
 			member(r.abstractValue(enumOf, p.epos), Casts.enumName(enumOf, p)) else expr(p);
-		// (on another branded abstract's value, whose cases are its literals: as `any`, which they compare with)
+		// other branded abstracts are compared with their literal cases as `any`
 		if (ts && enumOf == null && Casts.literalCast(sw.switchSubject.etype) && !on.def.match(EAs(_))) on = ex(EAs(on));
-		// (on a field an enclosing case decided (the code changed it since: a method call), which TypeScript still has as that
-		// case's value: as `any`)
+		// A field an outer case decided may have changed since, say by a method call, but TypeScript still narrows it.
 		var key = ts ? fieldKey(sw.switchSubject) : null;
 		var wasDecided = key != null && decided.exists(key);
 		if (wasDecided) on = any(on);
-		// (on an enum's index: the constructors' names beside their indexes)
 		var names:Null<Array<String>> = switch Texpr.skip(sw.switchSubject).eexpr {
 			case TEnumIndex(x):
 				switch follow(x.etype) {
@@ -634,7 +611,6 @@ class Lower {
 		return SSwitch(on, cases);
 	}
 
-	// whether control cannot reach the end of the statements
 	static function terminates(body:Array<St>):Bool {
 		if (body.length == 0) return false;
 		return switch body[body.length - 1].def {
@@ -645,7 +621,7 @@ class Lower {
 		}
 	}
 
-	// a case's statements, in a block of their own where they declare
+	// a case that declares something gets its own block
 	static function scoped(body:Array<St>):Array<St> {
 		for (s in body) if (s.def.match(SVar(_) | SClass(_) | SFunction(_))) return [st(SBlock(body))];
 		return body;
@@ -662,7 +638,7 @@ class Lower {
 		case _: false;
 	}
 
-	// e, its value given to sink where it is left
+	// applies sink to the value at the end of every branch of e
 	static function distribute(e:TExpr, sink:TExpr->TExpr):TExpr {
 		inline function with(d:TExprDef) return mk(d, e.etype, e.epos);
 		return switch e.eexpr {
@@ -730,10 +706,9 @@ class Lower {
 		case OpInterval | OpArrow: throw "assert";
 	}
 
-	// o.name, or o["name"] where it is no identifier
 	public static function member(o:Ex, name:String, ?p:Pos):Ex return validIdent(name) ? ex(EMember(o, name), p) : ex(EIndex(o, ex(EStr(name))), p);
 
-	// a field access's namespace (FieldNames: its class's family's, its class's statics'; NGlobal: the global one)
+	// the namespace FieldNames minifies the field's name in
 	static function nsOf(f:TFieldAccess):Ns return switch f {
 		case FInstance(c, _, _): NInstance(c);
 		case FStatic(c, _): NStatic(c);
@@ -741,30 +716,27 @@ class Lower {
 		case _: NGlobal;
 	}
 
-	// a Haxe field of o (its name minified: FieldNames)
 	public static function field(o:Ex, name:String, ns:Ns, ?p:Pos):Ex return validIdent(name) ? ex(EField(o, name, ns), p) : ex(EIndex(o, ex(EStr(name))), p);
 
 
-	// (Properties) a property's storage (@:isVar), read or written: noted, with the class whose code this is
+	// records a read or write of a property's @:isVar storage for Properties
 	function stored(f:TClassField, e:Ex):Ex {
 		if (!f.cfKind.match(Var(_)) || !Properties.isProperty(f) || !isPhysicalField(f)) return e;
 		r.storage(f, cls);
 		return ex(EBacked(f, e), e.pos);
 	}
 
-	// (Properties) the method a call calls, of an accessor's name, the program's (not an extern's)
 	static function accessorOf(callee:TExpr):Null<TClassField> return switch callee.eexpr {
 		case TField(_, FInstance(c, _, cf) | FStatic(c, cf)) if (!hasClassFlag(c, CExtern) && !hasClassFieldFlag(cf, CfExtern) && Properties.accessorNamed(cf)): cf;
 		case _: null;
 	}
 
-	// a signature's first optional argument
 	static function firstOptional(s:TSignature):Null<Int> {
 		for (i in 0...s.args.length) if (s.args[i].optional) return i;
 		return null;
 	}
 
-	// (TypeScript) a local of an enum's type, which TypeScript narrows by a test on its index
+	// a local of enum type, which TypeScript narrows by tests on its index
 	static function narrowable(x:TExpr):Bool return switch Texpr.skip(x).eexpr {
 		case TLocal(v): switch follow(v.vType) {
 				case TEnum(en, _): !hasEnumFlag(en, EnExtern);
@@ -773,7 +745,6 @@ class Lower {
 		case _: false;
 	}
 
-	// an enum constructor's parameter's name, the value's field
 	static function paramName(ef:TEnumField, i:Int):String return switch follow(ef.efType) {
 		case TFun(s): s.args[i].name;
 		case _: throw "assert";
@@ -800,11 +771,10 @@ class Lower {
 		if (s != null) return splitCall(s, p);
 		if (statementLike(e)) return statementValue(e);
 		return switch e.eexpr {
-			// (TypeScript: an enum abstract's value Haxe inlined, by its name, `A.X`, as switch cases have it; in a function's code
-			// only: where a module's code runs as it loads, it may run before the abstract's object is declared)
+			// inlined enum abstract values by name (`A.X`), only in functions: module code may run before `A` exists
 			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null) if (ts && depth > 0 && enumNamed(e) != null):
 				member(r.abstractValue(Casts.enumOfValue(e.etype), e.epos), enumNamed(e));
-			// (TypeScript: a literal Haxe types as a branded abstract, in its code: as `any`, it has not the brand)
+			// a literal typed as a branded abstract lacks the brand
 			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TObjectDecl(_) | TArrayDecl(_)
 				| TBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor, _, _) | TUnop(Neg | NegBits, _, _)
 				if (ts && Casts.literalCast(e.etype)):
@@ -819,9 +789,9 @@ class Lower {
 			case TConst(TThis): mkx(EThis);
 			case TConst(TSuper): mkx(ESuper);
 			case TLocal(v) if (thisAliases.exists(v.vId)): mkx(EThis);
-			// (TypeScript: a GADT's value where a match refined its type, which TypeScript doesn't)
+			// TypeScript does not refine a GADT value after a match
 			case TLocal(v) if (ts && refined(v, e.etype)): any(mkx(EId(local(v))));
-			// (TypeScript: as its declaration has it, where Haxe has it as another, an abstract's `this` as the abstract)
+			// Haxe may type a local differently from its declaration, like an abstract's `this`
 			case TLocal(v) if (ts && Casts.need(v.vType, e.etype)): any(mkx(EId(local(v))));
 			case TLocal(v): mkx(EId(local(v)));
 			case TArray(a, i): mkx(EIndex(arrayObject(a, i), expr(i)));
@@ -830,21 +800,18 @@ class Lower {
 					case TBinop(op, _, _): binop(op);
 					case _: throw "assert";
 				}, target(a), assignedValue(a, b)));
-			// (TypeScript: what follows a test of an enum value's index knowing it)
+			// the right side knows the result of the index test
 			case TBinop(OpBoolAnd, a, b) if (indexTest(a) != null):
 				var n = narrowing(a, () -> expr(b), null);
 				mkx(EBinary("&&", n.c, n.yes));
-			// (TypeScript: with null, which TypeScript compares anything with: as they are, without the casts Haxe's typer inserted,
-			// which do nothing there)
+			// TypeScript compares anything with null, so the typer's casts can go
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts && (isNull(a) || isNull(b))):
 				mkx(EBinary(binop(op), expr(uncast(a)), expr(uncast(b))));
-			// (TypeScript: an enum value compared as `any` (TypeScript may have narrowed it); an operand of arithmetic
-			// not a number, untyped code's)
+			// TypeScript may have narrowed an enum value
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts && (Casts.enumLike(a.etype) || Casts.enumLike(b.etype))):
 				mkx(EBinary(binop(op), any(expr(a)), expr(b)));
-			// (TypeScript: operands it would call of no overlap, or one a literal array, object, function or NaN, compared as
-			// `any`, both: Haxe compares them; `this` with a value of a class extending its own, as its class: TypeScript's
-			// `this` is a type parameter, which no such value is, constrained to a class without the other's fields)
+			// TypeScript rejects comparisons with no overlap or with a fresh value, so both sides become `any`. `this`
+			// against a subclass value is cast to its class, because TypeScript's `this` is a type parameter.
 			case TBinop(op = OpEq | OpNotEq, a, b) if (ts):
 				var x = thisOfSub(a, b) ? mkx(ECastTo(expr(a), a.etype)) : operand(a);
 				var y = thisOfSub(b, a) ? mkx(ECastTo(expr(b), b.etype)) : operand(b);
@@ -861,12 +828,11 @@ class Lower {
 			case TField(x, fa = FClosure(c, f)):
 				if (c == null) r.dynamicName(f.cfName) else if (Properties.accessorNamed(f)) r.accessorTaken(f);
 				if (Meta.has(Meta.SelfCall, f.cfMeta)) expr(x) else mkx(ECall(r.rt("bind"), [expr(x), mkx(EFieldName(f.cfName, nsOf(fa)))]));
-			// (a class without a name: its statics at the top level, Genjs's)
+			// statics of the unnamed class live at the top level, as in Genjs
 			case TField(_, FStatic(c = {clPath: {pack: [], name: ""}}, f)):
 				hasClassFlag(c, CExtern) ? r.ident(f.cfName) : r.moduleField(c.clModule, f, p);
 			case TField(_, FStatic({clKind: KModuleFields(m)}, f)):
 				r.moduleField(m, f, p);
-			// (the runtime, js.Hx: its part)
 			case TField(_, FStatic({clPath: {pack: [], name: "$hx"}}, f)):
 				r.rt(f.cfName);
 			case TField({eexpr: TTypeExpr(TClassDecl({clPath: {pack: [], name: "$hx"}}))}, FDynamic(name)):
@@ -874,7 +840,7 @@ class Lower {
 			case TField(_, FStatic(c, f)):
 				r.refer(Genjs.dotPath(c.clPath) + "." + f.cfName);
 				var o = r.type(TClassDecl(c), p);
-				// (TypeScript: std's extern of a global by another name (`@:native("Error") V8Error`) has what its type does not)
+				// a renamed std extern like `@:native("Error") V8Error` has members TypeScript's type lacks
 				if (ts && r.stdExtern(c) && renamed(c)) o = any(o);
 				var n = staticName(c, f);
 				stored(f, ts && !hasClassFieldFlag(f, CfPublic) && !visible(c, f, null) && !o.def.match(EAs(_)) ? ex(EFriend(o, n), p) : field(o, n, NStatic(c), p));
@@ -882,7 +848,7 @@ class Lower {
 				any(enumValue(en, ef, e.etype, p));
 			case TField(_, FEnum(en, ef)):
 				enumValue(en, ef, e.etype, p);
-			// (Genjs's field of an enum value's index, which the std reads untyped: haxe.Serializer)
+			// Genjs's index field, which haxe.Serializer reads untyped
 			case TField(x, FDynamic("_hx_index")):
 				mkx(EIndex(expr(x), r.index()));
 			case TField(x, f):
@@ -893,7 +859,7 @@ class Lower {
 				}
 				var o = fieldObject(x, f);
 				switch f {
-					// (TypeScript: a `protected` field where Haxe let the code read it, `@:privateAccess`'s)
+					// a protected field that Haxe let the code read, as with `@:privateAccess`
 					case FInstance(c, _, cf) if (ts && !o.def.match(EAs(_)) && !x.eexpr.match(TConst(TSuper)) && !hasClassFlag(c, CExtern)
 						&& !hasClassFieldFlag(cf, CfPublic) && !visible(c, cf, switch follow(x.etype) {
 							case TInst(r, _): r;
@@ -904,18 +870,14 @@ class Lower {
 					case _: field(o, fieldName(f), nsOf(f), p);
 				}
 			case TTypeExpr(t): r.type(t, p);
-			// (TypeScript: and a Dynamic local, which it may have narrowed (`x instanceof String`: a `String` object), as `any`)
-			// (TypeScript: between an abstract and its underlying type, where TypeScript needs a cast, the type kept:
-			// `x as unknown as T`; to a Null<T>, a T, as Haxe reads it)
+			// The next casts keep the type as `x as unknown as T`. This one is between an abstract and its underlying type.
 			case TCast(x, null) if (ts && Casts.thisCast(x.etype, e.etype) && Casts.need(x.etype, e.etype) && !Casts.isDynamic(e.etype)):
 				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
-			// (TypeScript: of a Dynamic local (which TypeScript may have narrowed: `x instanceof String`, a `String` object), or an
-			// abstract's over Dynamic or Any, to a type TypeScript can write: `x as unknown as T`, the type kept)
+			// from a Dynamic local, which TypeScript may have narrowed (say by `instanceof`), or an abstract over Dynamic
 			case TCast(x, null) if (ts && ((Casts.isDynamic(x.etype) && Texpr.skip(x).eexpr.match(TLocal(_))) || Casts.overAny(x.etype))
 				&& !Casts.isDynamic(e.etype) && !Casts.tsAny(e.etype) && !Casts.mentionsMonoOrParam(e.etype)):
 				mkx(EReinterpret(expr(x), withoutNull(e.etype)));
-			// (TypeScript: a downcast, between classes of which one extends the other, the type kept: `x as C`; `this` as unknown
-			// first, TypeScript's `this` being a type parameter)
+			// related classes: `x as C`, but `this` needs `unknown` first since TypeScript's `this` is a type parameter
 			case TCast(x, null) if (ts && Casts.relatedClasses(x.etype, e.etype) && Casts.need(x.etype, e.etype) && !Casts.mentionsMonoOrParam(e.etype)):
 				Texpr.skip(x).eexpr.match(TConst(TThis)) ? mkx(EReinterpret(expr(x), withoutNull(e.etype))) : mkx(ECastTo(expr(x), withoutNull(e.etype)));
 			case TCast(x, null) if (ts):
@@ -926,28 +888,27 @@ class Lower {
 					for (f in fields)
 						({key: validIdent(f.key.name) ? KField(f.key.name, NGlobal) : KString(f.key.name), value: expr(f.expr)} : Prop)
 				]));
-			// (TypeScript: each of the array's type: Haxe's abstracts let one be another without a cast, in the abstract's code)
+			// inside an abstract's code, Haxe lets elements differ from the array's type
 			case TArrayDecl(el):
 				var t = switch follow(e.etype) {
 					case TInst({clPath: {pack: [], name: "Array"}}, [t]) if (ts): t;
 					case _: null;
 				}
 				mkx(EArray([for (x in el) t == null ? expr(x) : as(expr(x), x.etype, t)]));
-			// (TypeScript: std's extern's array of `Any` or `Dynamic`, which its lib may have as `unknown[]`: `Object.values`)
+			// a std extern returning an array of Any or Dynamic may be `unknown[]` in TypeScript's lib (`Object.values`)
 			case TCall(callee = {eexpr: TField(_, FStatic(c, _))}, args) if (ts && r.stdExtern(c) && mentionsAny(e.etype)): any(call(e, callee, args));
 			case TCall(callee, args): call(e, callee, args);
 			case TNew({clPath: {pack: [], name: "Array"}}, _, args) if (args.length == 0): mkx(EArray([]));
-			// (a Haxe String is a primitive: `new String(s)` would be an object, not `===` to s, its type not `string`)
+			// A Haxe String is a primitive. `new String(s)` would be an object that is not `===` to s.
 			case TNew(c = {clPath: {pack: [], name: "String"}}, _, [a]): as(mkx(ECall(r.type(TClassDecl(c), p), [expr(a)])), TInst(c, haxe.ds.Vector.fromArrayCopy([])), e.etype);
 			case TNew(c, _, args):
 				var ctor = r.type(TClassDecl(c), p);
-				// (TypeScript: a generic class's type arguments, which it may not infer from the arguments)
+				// TypeScript may not infer a generic class's type arguments from the constructor arguments
 				if (ts && !hasClassFlag(c, CExtern) && c.clParams.length > 0 && ctor.def.match(EId(_) | ERef(_))) switch e.eexpr {
 					case TNew(_, params, _) if (params.length == c.clParams.length): ctor = ex(ETypeArgs(ctor, params.toArray()), p);
 					case _:
 				}
-				// (a Haxe constructor: its trailing `null`s to optional arguments, as callArgs)
-				// (TypeScript: as the constructor takes them)
+				// trailing `null`s are dropped as in callArgs
 				var sig = !ts || c.clConstructor == null ? null : switch follow(applyParams(c.clParams, switch e.eexpr {
 					case TNew(_, params, _): params;
 					case _: throw "assert";
@@ -960,8 +921,7 @@ class Lower {
 					sig != null && i < sig.args.length && !ExtType.isRest(follow(sig.args[i].type)) ? as(v, args[i].etype, sig.args[i].type) : v;
 				}], args, hasClassFlag(c, CExtern) ? null : c.clConstructor);
 				var made = if (c.clConstructor != null && Meta.has(Meta.SelfCall, c.clConstructor.cfMeta)) mkx(ECall(ctor, a)) else mkx(ENew(ctor, a));
-				// (TypeScript: of its class, its type arguments', where Haxe has it as another type: a structure of an abstract,
-				// an abstract @:forward.new makes of it)
+				// Haxe may type the result differently, for example as an abstract made by @:forward.new
 				switch e.eexpr {
 					case TNew(_, params, _) if (ts && (ctor.def.match(ETypeArgs(_)) || follow(e.etype).match(TAbstract(_)))): as(made, TInst(c, params), e.etype);
 					case _: made;
@@ -979,7 +939,7 @@ class Lower {
 				r.refer("js.Boot.__cast");
 				mkx(ECall(ts ? ex(EFriend(r.typeByPath(["js"], "Boot", p), "__cast"), p) : field(r.typeByPath(["js"], "Boot", p), "__cast", NStaticPath("js.Boot"), p), [expr(x), r.type(t, p)]));
 			case TEnumIndex(x): mkx(EIndex(ts && isDead(x) ? any(expr(x)) : expr(x), r.index()));
-			// (TypeScript: a local a test on its index narrowed to the constructor, as it is)
+			// direct access only when a test narrowed the local to this constructor
 			case TEnumParameter(x, ef, i) if (!ts || isKnown(x, ef.efIndex)): field(expr(x), paramName(ef, i), NCtorParam(ef), p);
 			case TEnumParameter(x, ef, i): field(any(expr(x)), paramName(ef, i), NCtorParam(ef), p);
 			case TIdent(s): r.ident(s);
@@ -988,11 +948,11 @@ class Lower {
 		}
 	}
 
-	// what an assignment or `++` writes: a field by its name (not `iterator`'s helper)
+	// the target of an assignment or `++`; an `iterator` field is written by name, not through the helper
 	function target(e:TExpr):Ex {
 		return switch e.eexpr {
 			case TField(x, f = FInstance(_) | FAnon(_) | FDynamic(_)) if (Genjs.isIteratorFieldAccess(f)): field(expr(x), fieldName(f), nsOf(f), e.epos);
-			// (TypeScript: a `readonly` field, but in its class's constructor, `this`'s: of the object as `any`)
+			// a `readonly` field written outside its own constructor
 			case TField(x, fa = FInstance(_, _, cf) | FStatic(_, cf)) if (ts && Properties.readonlyVar(cf)
 				&& !(fa.match(FInstance(_)) && depth == 1 && ctorOf != null && Lambda.has(ctorOf.clFields, cf) && Texpr.skip(x).eexpr.match(TConst(TThis)))):
 				var o = switch fa {
@@ -1005,9 +965,9 @@ class Lower {
 		}
 	}
 
-	// a split's call: its file loaded ($hx.load), its initializer called with the captures (bundled)
+	// A split's call loads its file ($hx.load) and calls its initializer with the captures.
 	function splitCall(s:Splits.SplitPoint, p:Pos):Ex {
-		// (modules: the modules it needs imported, its code here, closing over the captures)
+		// js.mode=modules: the code is inlined here and closes over the captures
 		if (r.splitsInline()) return r.inSplit(s, file -> ex(ESplit(file, func(s.fn, true, p)), p));
 		var name = "split";
 		for (v in s.captures) if (v.vName == name) name += "$";
@@ -1018,7 +978,7 @@ class Lower {
 		return ex(ECall(ex(EMember(load, "then")), [ex(EFn({params: [param], rest: false, arrow: true, body: [st(SReturn(init))]}))]), p);
 	}
 
-	// a constructor of arguments as a value: a function of them which constructs (`new`, as the constructor is)
+	// an enum constructor with arguments, used as a value, becomes an arrow that calls `new`
 	function enumValue(en:TEnum, ef:TEnumField, t:T, p:Pos):Ex {
 		var c = field(r.type(TEnumDecl(en), p), ef.efName, NEnumCtor(en), p);
 		return switch [follow(ef.efType), follow(t)] {
@@ -1061,7 +1021,7 @@ class Lower {
 					{key: KName("name"), value: ex(EStr(name))},
 					{key: KName("data"), value: ex(EStr(codegen.Codegen.bytesSerialize(data)))}
 				]))));
-				// (TypeScript: `str` is the cache Resource fills in)
+				// Resource adds a `str` cache field later
 				any(mkx(EArray(out)));
 			case [TIdent("`trace"), [v, infos]]:
 				if (r.feature("haxe.Log.trace")) mkx(ECall(field(r.typeByPath(["haxe"], "Log", p), "trace", NStaticPath("haxe.Log")), [expr(v), expr(infos)])) else {
@@ -1086,7 +1046,7 @@ class Lower {
 			case _:
 				var f = native(callee);
 				if (ts) f = typeArgs(f, callee);
-				// (TypeScript: a spread argument where a function of fixed arguments is called)
+				// TypeScript rejects a spread argument to a function with fixed arguments
 				if (ts && Lambda.exists(args.toArray(), a -> a.eexpr.match(TUnop(Spread, _, _))) && !f.def.match(ESuper)) f = any(f);
 				switch callee.eexpr {
 					case TField(_, FStatic(cl, cf) | FInstance(cl, _, cf)):
@@ -1104,16 +1064,15 @@ class Lower {
 		}
 	}
 
-	// a call's arguments, but the trailing `null`s passed to optional arguments of a Haxe method known at the call
-	// (Haxe has no `undefined`: none and `null` are alike)
+	// A call's arguments, without trailing `null`s passed to optional arguments of a known Haxe method. Haxe has no
+	// `undefined`, so a missing argument and `null` mean the same.
 	function callArgs(callee:TExpr, args:Vector<TExpr>):Array<Ex> {
 		var sig = switch follow(callee.etype) {
 			case TFun(s): s;
 			case _: null;
 		}
-		// (TypeScript: as the function takes them; a generic enum's constructor as a function, of which TypeScript infers
-		// none of the type arguments from the other's)
-		// (an abstract's method: its `this` the abstract, as TsWriter.staticMethod declares it)
+		// A generic enum constructor passed as a function needs `any`, since TypeScript would not infer its type
+		// arguments. An abstract method's first argument is `this`, typed as the abstract (TsWriter.staticMethod).
 		var self = switch callee.eexpr {
 			case TField(_, FStatic({clKind: KAbstractImpl(a)}, cf)) if (ts && hasClassFieldFlag(cf, CfImpl) && !hasClassFieldFlag(cf, CfAbstractConstructor)
 				&& Casts.branded(a)):
@@ -1134,7 +1093,7 @@ class Lower {
 	}
 
 	public static function trimDefaults(out:Array<Ex>, args:Vector<TExpr>, target:Null<TClassField>):Array<Ex> {
-		// (a method, not a `dynamic` one, which may be any function)
+		// not for `dynamic` methods, which may be replaced by any function
 		var params = switch target == null ? null : target.cfKind {
 			case Method(MethNormal | MethInline): switch follow(target.cfType) {
 					case TFun(s): s.args;
@@ -1183,7 +1142,7 @@ class Lower {
 				];
 				codegen.Codegen.interpolateCode(com.error, codeStr, vals, s -> parts.push(RText(r.rawText(s))), a -> {
 					var v = expr(a);
-					// (parenthesized: raw code's operators around it are unknown)
+					// parenthesized, since the operators around it in raw code are unknown
 					parts.push(RValue(switch a.eexpr {
 						case TParenthesis(_): ex(ERaw([RText("("), RValue(v), RText(")")]));
 						case _: v;
@@ -1197,7 +1156,7 @@ class Lower {
 				}
 			case ["field", [o, f]]:
 				switch Texpr.skip(f) {
-					// (TypeScript: of an object as `any`, a field it may not have)
+					// the object may lack the field
 					case {eexpr: TConst(TString(s))}:
 						r.dynamicName(s);
 						member(any(expr(o)), s, p);
@@ -1208,40 +1167,37 @@ class Lower {
 		}
 	}
 
-	// ------------------------------------------------------------------ TypeScript's casts (Casts)
+	// ------------------------------------------------------------------ TypeScript casts (Casts)
 
-	// (TypeScript) what JavaScript does something with (indexes, calls, computes with, iterates, reads a field of): an opaque
-	// abstract's value as `any` (Casts.opaque)
+	// An opaque abstract's value that JavaScript indexes, calls, iterates or reads a field of is cast (Casts.opaque).
 	function native(e:TExpr):Ex {
 		if (!ts || !Casts.opaque(e.etype)) return expr(e);
-		// (as its underlying type, which TypeScript keeps: `x as unknown as Array<T>`)
+		// cast to the underlying type when there is one: `x as unknown as Array<T>`
 		var u = Casts.underlying(e.etype);
 		return Casts.isDynamic(u) ? any(expr(e)) : ex(EReinterpret(expr(e), withoutNull(u)), e.epos);
 	}
 
-	// Null<T>'s T, as Haxe reads one where it takes the other
 	static function withoutNull(t:T):T return switch t {
 		case TAbstract({aPath: {pack: [], name: "Null"}}, [x]): x;
 		case t: t;
 	}
 
-	// x, where Haxe has it as a `from` and a `to` is expected
+	// casts x when TypeScript would not accept a `from` where a `to` is expected
 	function as(x:Ex, from:T, to:T):Ex return ts && (Casts.need(from, to) || extraLiteral(x, to) || (literal(x) && Casts.literalCast(to))) ? any(x) : x;
 
-	// (TypeScript) a value whose type is TypeScript's own, whatever Haxe's: an object, an array, a number computed
+	// literals and arithmetic, which TypeScript types on its own whatever Haxe says
 	static function literal(x:Ex):Bool return switch x.def {
 		case EObject(_) | EArray(_) | ENum(_) | EStr(_): true;
 		case EBinary("-" | "*" | "/" | "%" | "<<" | ">>" | ">>>" | "&" | "|" | "^", _, _) | EUnary("-" | "~", _): true;
 		case _: false;
 	}
 
-	// (an array of `Any` or `Dynamic`, which TypeScript infers as `unknown[]` from what its lib declares generic)
 	static function mentionsAny(t:T):Bool return switch follow(t) {
 		case TInst({clPath: {pack: [], name: "Array"}}, [p]): follow(p).match(TDynamic(_) | TAbstract({aPath: {pack: [], name: "Any"}}, _));
 		case _: false;
 	}
 
-	// (an extern whose @:native name is not its own: its path rewritten, the real one kept by @:realPath)
+	// an extern whose @:native name differs from its own (the original path is kept in @:realPath)
 	static function renamed(c:TClass):Bool {
 		for (m in c.clMeta) switch m {
 			case {meta: core.MetaList.StrictMeta.RealPath, exprs: [{expr: EConst(String(path, _))}]}: return path.split(".").pop() != c.clPath.name;
@@ -1250,15 +1206,14 @@ class Lower {
 		return false;
 	}
 
-	// (TypeScript) an operand of `==`: an abstract's value cast to its underlying type as that type (`x as unknown as T`), which
-	// TypeScript compares with another abstract's of the same type (two brands: no overlap, it says)
+	// An operand of `==`. An abstract cast to its underlying type keeps that type (`x as unknown as T`), because two
+	// different brands would have no overlap.
 	function operand(e:TExpr):Ex return switch e.eexpr {
 		case TCast(x, null) if (Casts.thisCast(x.etype, e.etype) && !Casts.isDynamic(e.etype)):
 			ex(EReinterpret(expr(x), withoutNull(e.etype)), e.epos);
 		case _: expr(e);
 	}
 
-	// whether t is `this` and o of a class that extends this one's
 	static function thisOfSub(t:TExpr, o:TExpr):Bool {
 		if (!Texpr.skip(t).eexpr.match(TConst(TThis))) return false;
 		return switch [follow(t.etype), follow(o.etype)] {
@@ -1267,7 +1222,6 @@ class Lower {
 		}
 	}
 
-	// (TypeScript) the name of the enum abstract's value e is, if it is one
 	static function enumNamed(e:TExpr):Null<String> {
 		var a = Casts.enumOfValue(e.etype);
 		return a == null ? null : Casts.enumName(a, e);
@@ -1275,13 +1229,12 @@ class Lower {
 
 	static function isNull(e:TExpr):Bool return Texpr.skip(e).eexpr.match(TConst(TNull));
 
-	// e without the casts (unchecked), parentheses and metadata around it
 	static function uncast(e:TExpr):TExpr return switch e.eexpr {
 		case TCast(x, null) | TParenthesis(x) | TMeta(_, x): uncast(x);
 		case _: e;
 	}
 
-	// (TypeScript) a value no other is `==` to as TypeScript sees it: a new array, object, function or instance, NaN
+	// values TypeScript considers never `==` to another: new arrays, objects, functions, instances, and NaN
 	static function fresh(x:Ex):Bool return switch x.def {
 		case EArray(_) | EObject(_) | EFn(_) | ENew(_, _): true;
 		case EId(s): s.name == "NaN";
@@ -1291,13 +1244,13 @@ class Lower {
 		case _: false;
 	}
 
-	// (not a part of the runtime by Genjs's name, `$hxClasses`: `any` to TypeScript already)
+	// raw `$hx.` runtime references (Genjs names like `$hxClasses`) are already `any`
 	function any(x:Ex):Ex return ts && !x.def.match(EAs(_) | ERaw([RText(StringTools.startsWith(_, "$hx.") => true)])) ? ex(EAs(x), x.pos) : x;
 
-	// (an object literal with a field the structure it goes to has not)
+	// an object literal with a field the target structure lacks
 	static function extraLiteral(x:Ex, to:T):Bool return switch [x.def, follow(to)] {
 		case [_, TAbstract({aPath: {pack: [], name: "Null"}}, [p])]: extraLiteral(x, p);
-		// (or to a type parameter's type, which TypeScript does not know it to be)
+		// TypeScript cannot know a literal matches a type parameter
 		case [EObject(_), TInst({clKind: KTypeParameter(_)}, _)]: true;
 		case [EObject(props), TAnon(a)] if (!a.aFields.isEmpty() && !a.aFields.exists("")):
 			Lambda.exists(props, p -> switch p.key {
@@ -1307,16 +1260,15 @@ class Lower {
 		case _: false;
 	}
 
-	// an assignment's value (to a class itself, untyped code replacing it: TypeScript has it as its constructor)
+	// Untyped code may assign to a class itself, which TypeScript types as its constructor.
 	function assignedValue(target:TExpr, value:TExpr):Ex {
 		var v = expr(value);
 		if (!ts) return v;
 		return Texpr.skip(target).eexpr.match(TTypeExpr(_)) ? any(v) : valueAs(value, target.etype, null, v);
 	}
 
-	// (TypeScript) e's value where `to` is expected: as `as` has it, from `from` (e's type unless given); an untyped
-	// global's, or what it returns, cast where `to` isn't `any`: TypeScript has its own type for it (`setInterval`'s
-	// `Timeout`, node's, where Haxe has an Int)
+	// e's value where `to` is expected. Untyped globals and their results are cast unless `to` is `any`, because
+	// TypeScript has its own types for them (node's `setInterval` returns a `Timeout`, not an Int).
 	function valueAs(e:TExpr, to:T, ?from:T, ?x:Ex):Ex {
 		if (x == null) x = expr(e);
 		if (from == null) from = e.etype;
@@ -1325,10 +1277,9 @@ class Lower {
 		return inner.eexpr.match(TIdent(_) | TCall({eexpr: TIdent(_)}, _)) && !Casts.tsAny(to) && !x.def.match(ERaw(_)) ? any(x) : as(x, from, to);
 	}
 
-	// an operand of arithmetic
 	function num(e:TExpr):Ex return Casts.numeric(e.etype) ? expr(e) : any(expr(e));
 
-	// the array of `a[i]`: by a key not a number (untyped code's), the object as TypeScript has it may not have it
+	// the object of `a[i]`; a non-number key (untyped code) may be missing from its TypeScript type
 	function arrayObject(a:TExpr, i:TExpr):Ex {
 		var o = native(a);
 		if (!ts) return o;
@@ -1337,7 +1288,7 @@ class Lower {
 			case TCast(k, _): k;
 			case _: key;
 		}
-		// (casts in a row, an inlined abstract's or function's argument: TypeScript has what the innermost one has)
+		// with several casts in a row (inlined arguments), TypeScript sees the innermost type
 		var inner = a;
 		while (inner.eexpr.match(TCast(_, null) | TMeta(_, _) | TParenthesis(_))) inner = switch inner.eexpr {
 			case TCast(y, _) | TMeta(_, y) | TParenthesis(y): y;
@@ -1356,45 +1307,41 @@ class Lower {
 	}
 
 
-	// the object of a field access: `any` where TypeScript would not have the field Haxe reads
+	// the object of a field access, as `any` where TypeScript would not have the field Haxe reads
 	function fieldObject(x:TExpr, f:TFieldAccess):Ex {
-		// (TypeScript: an abstract's value read as its underlying type's (`@:forward`'s), through the cast Haxe's typer inserted:
-		// no cast, where TypeScript has the abstract's type as the underlying one too)
+		// drop the typer's implicit cast to the underlying type (`@:forward`) where TypeScript accepts the abstract as is
 		switch x.eexpr {
 			case TCast(y, null) if (ts && Casts.implicitThis(y.etype, x.etype) && !Casts.need(y.etype, x.etype)): x = y;
 			case _:
 		}
 		var o = native(x);
 		if (!ts) return o;
-		// (casts in a row, an inlined abstract's `this`: TypeScript has what the innermost one has, but where the outermost
-		// keeps its type)
+		// with several casts in a row, TypeScript sees the innermost type unless the outer cast keeps its own
 		var inner = x;
 		while (inner.eexpr.match(TCast(_, null) | TMeta(_, _) | TParenthesis(_))) inner = switch inner.eexpr {
 			case TCast(y, _) | TMeta(_, y) | TParenthesis(y): y;
 			case _: inner;
 		}
 		if (inner != x && !o.def.match(EReinterpret(_, _) | ECastTo(_, _)) && ((Casts.isDynamic(x.etype) && !Casts.isDynamic(inner.etype)) || Casts.need(inner.etype, x.etype))) return any(o);
-		// (of an untyped global name: TypeScript has its own type for it, or none)
+		// Untyped globals and untyped code (like `window`) are Dynamic in Haxe but have their own TypeScript types.
 		if (inner.eexpr.match(TIdent(_))) return any(o);
-		// (of untyped code's value, Dynamic to Haxe: TypeScript has its own type for it, `window`'s)
 		if (o.def.match(ERaw(_)) && f.match(FDynamic(_) | FAnon(_))) return any(o);
-		// (of enum values: TypeScript has its type as the union of those it lists)
+		// TypeScript types an array literal of enum values as a union of the listed ones
 		switch [x.eexpr, follow(x.etype)] {
 			case [TArrayDecl(_), TInst({clPath: {pack: [], name: "Array"}}, [t])] if (Casts.enumLike(t)): return any(o);
 			case _:
 		}
 		return switch f {
-			// (of a type parameter's value: TypeScript has its constraint)
+			// TypeScript only knows a type parameter's constraint
 			case FInstance(_, _, _) | FAnon(_) if (follow(x.etype).match(TInst({clKind: KTypeParameter(_)}, _))): any(o);
-			// (an extern's vendor-prefixed member, which TypeScript's library has not)
+			// vendor-prefixed extern members are missing from TypeScript's lib
 			case FInstance(c, _, cf) if (hasClassFlag(c, CExtern) && vendorPrefixed(cf.cfName)): any(o);
 			case FDynamic(_) if (!Casts.tsAny(x.etype) && !x.eexpr.match(TConst(TSuper))): any(o);
 			case _: o;
 		}
 	}
 
-	// whether TypeScript lets the code of `cls` read cf, `protected`, a field of c's (or a super class's), of a value of
-	// class recv (null: a static)
+	// whether TypeScript lets code in `cls` read the protected field cf of c, on a value of class recv (null for statics)
 	function visible(c:TClass, cf:TClassField, recv:Null<TClass>):Bool {
 		if (cls == null || hasClassFlag(c, CInterface)) return cls != null;
 		var d = c;
@@ -1408,10 +1355,8 @@ class Lower {
 		return sub(cls, d) && (recv == null || sub(recv, cls));
 	}
 
-	// (TypeScript) a generic method's call with its type arguments, as the call has them, where TypeScript has the
-	// receiver's type (on `any`, it takes none)
+	// Adds explicit type arguments to a generic method call. A call on `any` cannot take them.
 	function typeArgs(f:Ex, callee:TExpr):Ex {
-		// (a receiver TypeScript has as `any`, a cast's on the way)
 		function anyOn(e:Ex):Bool return switch e.def {
 			case EAs(_): true;
 			case EAsType(o, _): anyOn(o);
@@ -1432,7 +1377,7 @@ class Lower {
 
 	static function typed(e:TExpr):Bool return switch e.eexpr {
 		case TTypeExpr(_) | TConst(TThis | TSuper): true;
-		// (and as declared: a method returning an abstract, which TypeScript has as `any`)
+		// the declared return type matters too: a method returning an abstract may be `any`
 		case TCall(f, _): typed(f) && !Casts.tsAny(e.etype) && !declaredAny(f);
 		case TField(_, FInstance(c, _, _) | FStatic(c, _)) if (hasClassFlag(c, CExtern)): false;
 		case TField(x, _) | TParenthesis(x) | TMeta(_, x): !Casts.tsAny(e.etype) && typed(x);
@@ -1440,7 +1385,7 @@ class Lower {
 	}
 
 	static function declaredAny(f:TExpr):Bool return switch Texpr.skip(f).eexpr {
-		// (a static's of a type parameter not its own, an abstract's: out of scope, `any`)
+		// a static returning a type parameter that is not its own (an abstract's) is out of scope, so `any`
 		case TField(_, FStatic(c, cf)): switch follow(cf.cfType) {
 				case TFun(s): Casts.tsAny(s.ret) || switch follow(s.ret) {
 						case TInst({clKind: KTypeParameter(p)}, _): !Lambda.exists(paramsOf(c, cf), x -> x.ttpName == p.ttpName);
@@ -1455,7 +1400,7 @@ class Lower {
 		case _: false;
 	}
 
-	// (TypeScript) a function's type parameters: its own; an abstract's implementation's, the abstract's first (abstractThis)
+	// methods of an abstract's implementation take the abstract's type parameters first (abstractThis)
 	static function paramsOf(c:TClass, cf:TClassField):Array<TypedTypeParam> {
 		var own = cf.cfParams.toArray();
 		return switch c.clKind {
@@ -1465,8 +1410,7 @@ class Lower {
 		}
 	}
 
-	// the type arguments of type parameters (params) of a field's type (ft) in t, its type where it is used (null: one not
-	// found)
+	// type arguments for params, found by matching a field's declared type ft against its type t at the use
 	static function instantiation(params:Array<TypedTypeParam>, ft:T, t:T):Null<Array<T>> {
 		var found = new Map<String, T>();
 		function walk(d:T, a:T, depth:Int) {
@@ -1502,9 +1446,8 @@ class Lower {
 		return out;
 	}
 
-	// (TypeScript) a GADT's constructor: one whose result fixes the enum's arguments (`IntLit(i:Int):Expr<Int>`), its
-	// value conditional in the enum's union (Ts.enumTypes), which TypeScript doesn't relate to the enum's parameters:
-	// cast, as a match's refined value is
+	// A GADT constructor fixes the enum's type arguments (`IntLit(i:Int):Expr<Int>`). TypeScript does not relate that
+	// to the enum's parameters (Ts.enumTypes), so its values are cast, like a refined match value.
 	static function gadtCtor(en:TEnum, ef:TEnumField):Bool {
 		function isParam(t:T, p:TypedTypeParam) return switch [t, p.ttpType] {
 			case [TInst(a, _), TInst(b, _)]: a == b;
@@ -1527,7 +1470,7 @@ class Lower {
 		case _: false;
 	}
 
-	// whether f uses its own `this`, `super` or `arguments` (untyped code naming them too): no arrow then
+	// whether f uses its own `this`, `super` or `arguments`, also in untyped code; such a function cannot be an arrow
 	static function hasOwnThis(f:TFunc):Bool {
 		function names(s:String):Bool {
 			var i = 0, n = s.length;

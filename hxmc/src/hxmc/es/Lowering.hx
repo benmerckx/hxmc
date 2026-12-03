@@ -7,27 +7,25 @@ import hxmc.es.Splits;
 import hxmc.es.Es;
 import hxmc.es.Generator;
 
-// what a lowering used of the program (Lower.Resolve's calls), in its order; `file`: the file its code is in
+// One thing a Lowering used of the program, recorded in order. `file` is the output file the code goes in.
 enum Use {
-	// (a field's code begins: what it tells of the fields' names, -D hxmc.js.minify.fields)
+	// start of a field's code, with what it tells the field-name minifier
 	UScope(fields:Null<FieldNames.FieldLog>);
 	UDeclare(s:Sym);
 	UType(t:ModuleType, p:Pos, file:Int);
 	UPath(path:String, file:Int);
 	UIdent(name:String, file:Int);
 	UModuleField(m:ModuleDef, f:TClassField, file:Int);
-	// (a module-level function's name: its binding)
 	UFnName(fn:Fn, m:ModuleDef, f:TClassField, file:Int);
 	URt(name:String, file:Int);
 	UIndex(file:Int);
 	UAbstract(a:TAbstract, file:Int);
 	URaw(text:String, file:Int);
 	URefer(path:String);
-	// (modules) a split's code lowered where it is called, back in the caller's file
+	// a split lowered at its call site is done; back to the caller's file
 	USplitDone(split:Int, caller:Int);
-	// a Lower's locals' names, of its code's file
 	ULocals(names:Array<String>, file:Int);
-	// (Properties) what the code does with accessors, the names it reads dynamically, its string constants
+	// for Properties
 	UAccessorCall(a:TClassField, args:Int, discarded:Bool);
 	UAccessorTaken(a:TClassField);
 	UDynamicName(n:String);
@@ -36,14 +34,13 @@ enum Use {
 	UReflected(t:T);
 }
 
-// A lowering of a part of the program (a type's code, the main code, ...): it changes nothing it shares with others,
-// so they run in parallel. What it uses of the program it notes (Use); its references (Ref) the printers resolve. Generator
-// replays the notes of all in the program's order (replay): the files' imports, the runtime's parts, the names in use
-// are those of one lowering after the other.
+// Lowers one part of the program (a type, the main code, ...). It changes no shared state, so lowerings run in
+// parallel. It records what it uses as Use entries, and Generator replays them in program order, so imports, runtime
+// parts and names come out as if the lowerings had run one after another.
 @:access(hxmc.es.Generator)
 class Lowering implements Lower.Resolve {
 	final gen:Generator;
-	// the file the code is in (modules: a split's, while its code is lowered where it is called)
+	// switches to a split's file while that split is lowered at its call site
 	var file:Int;
 	public final uses:Array<Use> = [];
 	final features = new Map<String, Bool>();
@@ -57,7 +54,6 @@ class Lowering implements Lower.Resolve {
 
 	public function lower():Lower return gen.newLower(this);
 
-	// a Lower is done: its locals' names are taken
 	public function done(l:Lower) uses.push(ULocals(l.localNames(), file));
 
 	public function fnName(fn:Fn, m:ModuleDef, f:TClassField) uses.push(UFnName(fn, m, f, file));
@@ -133,7 +129,7 @@ class Lowering implements Lower.Resolve {
 
 	public function splitsInline():Bool return gen.splitsInline();
 
-	// (FieldNames.isDyn's memo, the lowering's own)
+	// FieldNames.isDyn memo, per lowering so nothing is shared
 	final dyn = new Map<TAbstract, Int>();
 
 	public function enterScope(e:TExpr):Void uses.push(UScope(gen.fieldNames == null ? null : FieldNames.FieldLog.of(e, dyn)));

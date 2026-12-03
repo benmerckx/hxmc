@@ -8,7 +8,7 @@ using StringTools;
 // hxmc/test/jsgen/cases, built by the port's generator (where js.Bundle.split
 // runs its initializer itself) and by hxmc's in each mode, run under node,
 // prints the same; a case that splits makes a file per split.
-// And -D hxmc.js.hot's cases (hxmc/test/jsgen/hot: versions of a program, a
+// And -D js.mode=hot's cases (hxmc/test/jsgen/hot: versions of a program, a
 // running one patched).
 //   make jsgen-check (the compiler: bin/jsgen/haxe, make jsgen; the outputs
 //   in bin/test/jsgen; CASES="Basic Features" for some, CASES=hot for the hot
@@ -36,8 +36,8 @@ class JsGenCheck {
 		var js = dir + (extra.contains("hxmc.check.ts") ? "/main.ts" : "/main.js");
 		var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", main, "--js", js].concat(extra), {merge: true});
 		if (c.code != 0) return {ok: false, out: c.out};
-		// (ES modules for node: hxmc.js=es-modules)
-		if (extra.contains("hxmc.js=es-modules")) File.saveContent(dir + "/package.json", "{\"type\": \"module\"}\n");
+		// (ES modules for node: js.mode=modules)
+		if (extra.contains("js.mode=modules")) File.saveContent(dir + "/package.json", "{\"type\": \"module\"}\n");
 		// (-D hxmc.check.wrapped: run inside a function a module calls later, as a page that wraps the
 		// program does: no current script, no __filename; the split files from the stack)
 		if (extra.contains("hxmc.check.wrapped")) {
@@ -91,20 +91,20 @@ class JsGenCheck {
 			if (!plain.ok) continue;
 			// (no `require` in an ES module: the wrapped run is one; no `import` in a function)
 			var wrappable = src.indexOf("@:jsRequire") < 0 && src.indexOf("@:js.import") < 0;
-			for (v in [{tag: "es", args: ["-D", "hxmc.js=es"]}, {tag: "es-es5", args: ["-D", "hxmc.js=es", "-D", "js-es=5"]},
-				{tag: "es-min", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify"]},
-				{tag: "es-fields", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify", "-D", "hxmc.js.minify.fields"]},
-				{tag: "es-aside", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify=aside", "-D", "hxmc.js.hash-length=5"]},
-				{tag: "es-debug", args: ["-D", "hxmc.js=es", "--debug"]},
-				{tag: "es-fields-debug", args: ["-D", "hxmc.js=es", "-D", "hxmc.js.minify", "-D", "hxmc.js.minify.fields", "--debug"]},
-				{tag: "es-wrapped", args: ["-D", "hxmc.js=es", "-D", "hxmc.check.wrapped"]},
-				{tag: "es-modules", args: ["-D", "hxmc.js=es-modules"]}, {tag: "es-modules-debug", args: ["-D", "hxmc.js=es-modules", "--debug"]},
-				{tag: "es-full", args: ["-D", "hxmc.js=es", "--dce", "full"]}, {tag: "es-modules-full", args: ["-D", "hxmc.js=es-modules", "--dce", "full"]},
-				{tag: "es-dts", args: ["-D", "hxmc.js=es", "-D", "dts"]},
-				{tag: "es-modules-ts", args: ["-D", "hxmc.js=es-modules", "-D", "hxmc.check.ts"]}
+			for (v in [{tag: "es", args: ["-D", "js.mode=bundled"]}, {tag: "es-es5", args: ["-D", "js.mode=bundled", "-D", "js-es=5"]},
+				{tag: "es-min", args: ["-D", "js.mode=bundled", "-D", "js.minify"]},
+				{tag: "es-fields", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields"]},
+				{tag: "es-aside", args: ["-D", "js.mode=bundled", "-D", "js.minify=aside", "-D", "js.chunk.hash_length=5"]},
+				{tag: "es-debug", args: ["-D", "js.mode=bundled", "--debug"]},
+				{tag: "es-fields-debug", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields", "--debug"]},
+				{tag: "es-wrapped", args: ["-D", "js.mode=bundled", "-D", "hxmc.check.wrapped"]},
+				{tag: "es-modules", args: ["-D", "js.mode=modules"]}, {tag: "es-modules-debug", args: ["-D", "js.mode=modules", "--debug"]},
+				{tag: "es-full", args: ["-D", "js.mode=bundled", "--dce", "full"]}, {tag: "es-modules-full", args: ["-D", "js.mode=modules", "--dce", "full"]},
+				{tag: "es-dts", args: ["-D", "js.mode=bundled", "-D", "js.dts"]},
+				{tag: "es-modules-ts", args: ["-D", "js.mode=modules", "-D", "hxmc.check.ts"]}
 			]) {
 				if (v.tag == "es-wrapped" && !wrappable) continue;
-				// (-D dts: where the case says what its declarations have)
+				// (-D js.dts: where the case says what its declarations have)
 				if (v.tag == "es-dts" && src.indexOf("// dts has: ") < 0) continue;
 				// (TypeScript: where the case says what TypeScript checks of it)
 				if (v.tag == "es-modules-ts" && src.indexOf("// ts: ") < 0) continue;
@@ -148,7 +148,7 @@ class JsGenCheck {
 						check('$name: ${v.tag} checks with tsc', t.code == 0, t.out);
 					}
 				}
-				// (-D dts: what the case says the declarations have, or lack; TypeScript reads them, with tsc: HXMC_TSC, else the
+				// (-D js.dts: what the case says the declarations have, or lack; TypeScript reads them, with tsc: HXMC_TSC, else the
 				// upstream suites')
 				if (v.tag == "es-dts") {
 					var re = ~/^\/\/ dts (has|lacks): (.*)$/gm, pos = 0, dts = FileSystem.exists(dir + "/main.d.ts") ? File.getContent(dir + "/main.d.ts") : "";
@@ -195,11 +195,16 @@ class JsGenCheck {
 			var dir = '$OUT/Basic/es-modules-case';
 			rmrf(dir);
 			FileSystem.createDirectory(dir);
-			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/basic.js", "-D", "hxmc.js=es-modules"], {merge: true});
+			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/basic.js", "-D", "js.mode=modules"], {merge: true});
 			check("Basic: es-modules to basic.js fails, at Basic", c.code != 0 && c.out.indexOf("Basic.hx:3: characters 7-12") >= 0
 				&& c.out.indexOf("but for case") >= 0, c.out);
+			// (an output named .ts: modules, without -D js.mode; not bundled)
+			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/ts/main.ts"], {merge: true});
+			check("Basic: an output named .ts is modules", c.code == 0 && FileSystem.exists(dir + "/ts/Basic.ts"), c.out);
+			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/ts-bundled/main.ts", "-D", "js.mode=bundled"], {merge: true});
+			check("Basic: an output named .ts, bundled, fails", c.code != 0 && c.out.indexOf("js.mode=bundled: an output named .ts") >= 0, c.out);
 		}
-		// (-D hxmc.js.hot: each case of hot/, through its versions in one process, prints what it expects: hot/run.mjs)
+		// (-D js.mode=hot: each case of hot/, through its versions in one process, prints what it expects: hot/run.mjs)
 		for (name in FileSystem.readDirectory(HOT)) {
 			var dir = '$HOT/$name';
 			if (!FileSystem.isDirectory(dir) || (only.length > 0 && !only.contains("hot") && !only.contains("hot/" + name))) continue;
@@ -217,8 +222,8 @@ class JsGenCheck {
 			rmrf(dir);
 			FileSystem.createDirectory(dir);
 			var c = exec([haxe, "-cp", '$HOT/methods/v1', "-cp", '$HOT/methods/common', "-cp", "hxmc/portable", "-main", "Main", "--js", dir + "/index.ts",
-				"-D", "hxmc.js=es-modules", "-D", "hxmc.js.hot"], {merge: true});
-			check("hot: with an output named .ts fails", c.code != 0 && c.out.indexOf("hxmc.js.hot: not with TypeScript's output") >= 0, c.out);
+				"-D", "js.mode=hot"], {merge: true});
+			check("hot: with an output named .ts fails", c.code != 0 && c.out.indexOf("js.mode=hot: not with an output named .ts") >= 0, c.out);
 		}
 		Sys.println(failures == 0 ? "all passed" : '$failures failed');
 		Sys.exit(failures == 0 ? 0 : 1);

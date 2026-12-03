@@ -12,18 +12,15 @@ import haxe.io.Path;
 
 using StringTools;
 
-// TypeScript's output (es-modules, an output named `.ts`, docs/js.md): what the generator does beyond JavaScript's. The
-// files' types as the printer asks for them (Ts), what Haxe's code declares implicitly (its classes' variables, abstract
-// methods), the casts past what TypeScript checks and Haxe does not, the declarations beside the files (the externs', the
-// abstracts' types). Its files are ModuleWriter's.
+// The writer for TypeScript output (an output file named .ts). On top of ModuleWriter it adds type
+// annotations (Ts), field declarations, casts where TypeScript is stricter than Haxe, abstract types and
+// _externs.d.ts. See docs/js.md.
 class TsWriter extends ModuleWriter {
-	// a binding of its own, which TypeScript narrows `x[index]` by, imported from the runtime; the files that use it
+	// Imported from the runtime as a `unique symbol` so TypeScript can narrow `x[index]`.
 	final indexSym = new Sym(SLocal, "index");
 	public final indexFiles = new Map<Int, Bool>();
-	// Haxe's `EnumValue`, the base of an enum's values' types, imported from the runtime as a type
 	public final enumValueType = new Sym(SLocal, "EnumValue");
 
-	// an enum value's index's key, in the file being lowered (Generator.current)
 	override public function index():Ex {
 		rtUsed.set("index", true);
 		rtFiles.set(current, true);
@@ -33,47 +30,40 @@ class TsWriter extends ModuleWriter {
 
 	override public function enumIndex():Null<Sym> return indexSym;
 
-	// a printer's types, as file f names them (`names`: what it names, which the file then imports)
 	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
 		p.types = newTs(f, names);
 		super.preparePrinter(p, f, names);
 	}
 
-	// file f's types (`names`: what it names)
 	function newTs(f:OutFile, names:TypeNames):Ts return new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
 
-	// (code names it: TypeNames.enumValue, which its file's imports take)
 	public function enumValueRef(names:TypeNames):String {
 		names.enumValue = true;
 		return enumValueType.name;
 	}
 
-	// std's externs of what TypeScript's lib declares alike (es2022), by name
-	// (not the buffers: a view's `buffer` is TypeScript's `ArrayBufferLike`, which Haxe's ArrayBuffer would not take)
+	// std externs that TypeScript's es2022 lib declares the same way, so the lib type is used.
+	// ArrayBuffer is left out: a view's `buffer` is `ArrayBufferLike` in TypeScript, which Haxe's ArrayBuffer does not accept.
 	static final TS_LIB = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
 		"Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
 
-	// a type's name in file f (null: none, `any`), imported as a type where it is another's (`names`)
+	// Returns null for `any`.
 	public function typeRef(f:OutFile, names:TypeNames, t:ModuleType):Null<String> {
 		switch t {
-			// (a module's export, @:jsRequire's, @:js.import's: imported, as a type where nothing runs it; but a property of
-			// one, which code reads off the import, and all of a module's, a namespace)
+			// A module import is used as a type, except for whole-module imports and properties read off an import.
 			case TClassDecl(c) if (isRequire(c)):
 				var r = requires.get(dot(c.clPath));
 				if (r.whole || (r.path != null && r.path.indexOf(".") >= 0)) return null;
 				names.needs.set(r.sym, -1);
 				return r.sym.name;
 			case TClassDecl(c) if (hasClassFlag(c, CExtern)):
-				// (an extern of a class the program has, by its @:native path: that class)
 				var item = byPath.get(dot(c.clPath));
 				if (item != null) return typeName(f, names, item.sym, item.file);
-				// (std's extern of a class TypeScript's lib declares: that one)
 				var p = Genjs.getGeneratedClassPath(c);
-				// (over an ArrayBuffer, as Haxe has it: TypeScript's (5.7) are generic, `ArrayBufferLike` by default, which a `Blob` does not take)
+				// TypeScript 5.7 typed arrays are generic and default to `ArrayBufferLike`, which `Blob` does not accept.
 				return p.pack.length == 0 && TS_LIB.contains(p.name) && StringTools.startsWith(dot(c.clModule.mPath), "js.lib.") ? p.name + "<ArrayBuffer>" : null;
 			case TAbstractDecl({aPath: {pack: [], name: "EnumValue"}}):
 				return enumValueRef(names);
-			// (an abstract: its type, its module's, imported as a type where it is another's)
 			case TAbstractDecl(a) if (Casts.branded(a)):
 				var x = abstractTypes.get(a);
 				if (x == null) return null;
@@ -86,8 +76,7 @@ class TsWriter extends ModuleWriter {
 		return item == null ? null : typeName(f, names, item.sym, item.file);
 	}
 
-	// a binding's name as a type in file f: as the file has it (its own, imported as a value, aliased), else imported as a
-	// type; by its module (`import("../a/B.ts").B`) where the file has the name or another export does
+	// Falls back to `import("../a/B.ts").B` when the name is taken in the file or exported by more than one module.
 	function typeName(f:OutFile, names:TypeNames, s:Sym, file:Int):String {
 		if (file == f.id) return s.name;
 		var a = f.alias.get(s);
@@ -100,23 +89,20 @@ class TsWriter extends ModuleWriter {
 		return s.name;
 	}
 
-	// the names of its own bindings, apart from the program's
 	override public function ownNames(pick:(Sym, String) -> Void) {
 		pick(indexSym, "index$");
 		pick(enumValueType, "EnumValue$");
 	}
 
-	// (the runtime's, which a split's code uses: imported by the caller too)
+	// A split's runtime imports are needed by its caller too.
 	override public function splitDone(split:Int, caller:Int) if (indexFiles.exists(split)) indexFiles.set(caller, true);
 
-	// what file f imports of the runtime beside `$hx`
 	override function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {
 		if (indexFiles.exists(f.id)) names.push(as(indexSym, "index"));
 		if (f.names.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
 	}
 
-	// a function of any arguments, returning anything: one of several signatures (@:overload), a constructor in two steps
-	// (filters.ES6Ctors: `_hx_constructor` and the constructor that calls it, which a subclass calls without its arguments)
+	// Typed as any: overloads, and the two-step constructors from ES6Ctors, which subclasses call without arguments.
 	override public function method(f:TClassField, l:Fn) if (f.cfOverloads.length > 0 || Meta.has(Meta.Overload, f.cfMeta) || f.cfName == "_hx_constructor") widen(l);
 
 	override public function constructor(c:TClass, l:Fn) if (Lambda.exists(c.clFields, x -> x.cfName == "_hx_constructor")) widen(l);
@@ -127,14 +113,14 @@ class TsWriter extends ModuleWriter {
 		l.optFrom = 0;
 	}
 
-	// an abstract's method: its `this` taken as the abstract, as its callers have it, its code's the underlying type, as
-	// Haxe has it (`m(self: A) { let this1: V = (self as any); ... }`)
+	// Callers pass the abstract type, but the body uses the underlying type:
+	// `m(self: A) { let this1: V = (self as any); ... }`
 	override public function staticMethod(c:TClass, f:TClassField, l:Fn) {
 		var a = switch c.clKind {
 			case KAbstractImpl(a): a;
 			case _: return;
 		}
-		// (a generic abstract's: its type parameters, a function's own, which its implementation's statics name)
+		// The implementation's statics need the abstract's type parameters as their own.
 		if (a.aParams.length > 0) {
 			var own = l.tparams == null ? [] : l.tparams.toArray();
 			var all = [for (p in a.aParams) if (!Lambda.exists(own, x -> x.ttpName == p.ttpName)) p].concat(own);
@@ -148,7 +134,6 @@ class TsWriter extends ModuleWriter {
 		l.body.unshift(st(SVar(VLet, [{name: p0, init: p0.type != null ? ex(EReinterpret(ex(EId(self)), p0.type)) : ex(EAs(ex(EId(self))))}])));
 	}
 
-	// a class's variables, declared; its abstract methods
 	override public function declarations(c:TClass, member:(Member, ?TClassField) -> Void) for (f in c.clFields) switch f.cfKind {
 		case Var(_) if (isPhysicalField(f)):
 			member(prot(f, readonly(f, MDeclare(fieldKey(f.cfName, ins(c)), f.cfType, false))), f);
@@ -157,12 +142,10 @@ class TsWriter extends ModuleWriter {
 		case _:
 	}
 
-	// a static variable of no value in the class, declared, as Haxe has it
 	override public function staticDeclaration(c:TClass, f:TClassField):Null<Member>
 		return prot(f, readonly(f, MDeclare(fieldKey(f.cfName, sns(c)), f.cfType, true)));
 
-	// a class's static assigned from outside it: past `protected` and `readonly`, its value lowered as code outside the
-	// class (past `protected` too)
+	// A static initialized outside its class must get past `protected` and `readonly`.
 	override public function staticAssigned(item:Item, c:TClass, f:TClassField, target:Ex, value:Ex):{target:Ex, value:Ex} {
 		var self = ex(EId(item.sym));
 		return {
@@ -177,7 +160,6 @@ class TsWriter extends ModuleWriter {
 		};
 	}
 
-	// an enum abstract's values, constants of their own types (Casts.enumConstEx), by name
 	override public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> {
 		var consts = new Map<String, Ex>();
 		for (f in c.clStatics) {
@@ -187,7 +169,7 @@ class TsWriter extends ModuleWriter {
 		return consts;
 	}
 
-	// a class with a static of an ancestor's name, which Haxe lets differ and TypeScript's class checks as its own
+	// Haxe allows a static to redefine an ancestor's static with another type. TypeScript rejects that.
 	public static function staticClash(c:TClass):Bool {
 		var s = c.clSuper;
 		while (s != null) {
@@ -197,15 +179,13 @@ class TsWriter extends ModuleWriter {
 		return false;
 	}
 
-	// a file's abstracts' types, first in it
 	override public function fileTypes(file:OutFile, body:Array<St>) {
 		var types = abstractTypesOf(file);
 		for (i in 0...types.length) body.insert(i, types[i]);
 	}
 
-	// (TypeScript) a file's abstracts' types: `declare const $brand: unique symbol;` and `export type A<T> = ...;` each
-	// (Casts: `A(V) from V to V` V; `A(V) to V` V and the brand; `A(V) from V` the brand or V; `A(V)` the brand; other
-	// `from` types' values too; an enum abstract its values' literals), the brand of the abstract's path
+	// `export type A<T> = ...;` for each abstract, plus `declare const $brand: unique symbol;` if any is branded.
+	// Casts.hx decides the shape of each type.
 	function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
 		var ts = newTs(file, file.names);
@@ -217,15 +197,14 @@ class TsWriter extends ModuleWriter {
 			}, ps -> ts.params(ps), "$brand");
 			if (d.branded) branded = true;
 			if (d.values != null) out.push(st(SRaw("declare " + d.values)));
-			// (an implementation that stays a class: of its namespace, `A.Self`, which TypeScript merges with it)
+			// If the implementation stays a class, the type goes in a merged namespace as `A.Self`.
 			out.push(st(SRaw(abstractClasses.exists(a) ? "export declare namespace " + x.sym.name + " { type Self" + d.decl + " }" : "export type " + x.sym.name + d.decl)));
 		}
 		if (branded) out.unshift(st(SRaw("declare const $brand: unique symbol;")));
 		return out;
 	}
 
-	// (TypeScript) the runtime's type: its symbols unique (a class's computed keys), the base of enums' values (exported:
-	// the files that name it import it), `declareEnum`'s; the rest `any`
+	// Types for the runtime. The symbols are `unique symbol` because they are used as computed keys. The rest is `any`.
 	static final RUNTIME_TYPES = "declare namespace Hx {
 " + [
 		for (s in ["name", "interfaces", "properties", "staticProperties", "isInterface", "fields", "index", "constructs", "enumOf", "closures"])
@@ -242,8 +221,8 @@ class TsWriter extends ModuleWriter {
 export type EnumValue = Hx.EnumValue;
 ";
 
-	// the runtime's module: unchecked, its type declared, a split's file by its name and the runtime's own extension (`.ts`
-	// as it is, `.js` compiled), the index's key as TypeScript narrows by it
+	// The runtime is not type checked. Split files are loaded with the runtime's own extension, so this works
+	// both as .ts and after compiling to .js.
 	override function runtimeModule(source:String):String {
 		var index = rtUsed.exists("index");
 		if (source == "") source = "const $hx = {};\n";
@@ -252,13 +231,11 @@ export type EnumValue = Hx.EnumValue;
 			+ (index ? "export const index: typeof Hx.index = $hx.index;\n" : "");
 	}
 
-	// whether an extern is a global (not a module's export: @:jsRequire's)
 	function globalExtern(c:TClass):Bool return !isRequire(c);
 
-	// _externs.d.ts: the externs the program names by a global path (`React`, `a.b.C`), declared from the externs
-	// themselves (Dts), global (a namespace per package), but the std's, whose TypeScript's library has (its own
-	// declarations); a path several externs have is `any`, one of `window`'s a property of the Window interface;
-	// the program's types they name by their modules (`import("./pack/A.ts").A`)
+	// Writes _externs.d.ts, declaring the global externs the program uses (`React`, `a.b.C`) from their Haxe
+	// definitions. Std externs are skipped because TypeScript's lib has them. A path declared by several externs
+	// becomes `any`. `window.x` externs become properties of the Window interface.
 	override function writeExterns(dir:String) {
 		var globals = new Map<TClass, String>();
 		for (t in com.types) switch t {
@@ -291,7 +268,7 @@ export type EnumValue = Hx.EnumValue;
 		var b = new StringBuf();
 		var keys = [for (c => p in globals) {c: c, p: p}];
 		keys.sort((a, b) -> Reflect.compare(a.p, b.p));
-		// (a class's static of the name of a namespace other externs are in (`chrome.cast`'s `media`): the namespace)
+		// Skip statics that collide with a namespace holding other externs, e.g. `chrome.cast.media`.
 		var namespaces = new Map<String, Bool>();
 		for (k in keys) {
 			var parts = k.p.split(".");
@@ -325,7 +302,7 @@ export type EnumValue = Hx.EnumValue;
 		var names = [for (k in props.keys()) k];
 		names.sort(Reflect.compare);
 		if (names.length > 0) b.add("interface Window {\n" + [for (n in names) "\t" + n + ": any;\n"].join("") + "}\n");
-		// (what the included files and externs' `__init__`s declare at their top level: made global)
+		// Top-level names declared by included files and by externs' `__init__` code.
 		var raw = includeGlobals();
 		for (c in externInits) for (n in rawGlobals(externInitCode.get(c))) if (!raw.contains(n)) raw.push(n);
 		raw.sort(Reflect.compare);

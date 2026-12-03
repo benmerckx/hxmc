@@ -24,7 +24,7 @@ import js.Boot;
 import js.Syntax;
 
 @:keepInit
-// hxmc: upstream's std/js/_std/Std.hx for -D hxmc.js=es
+// hxmc: upstream's std/js/_std/Std.hx for -D js.mode=bundled
 @:coreApi class Std {
 	@:deprecated('Std.is is deprecated. Use Std.isOfType instead.')
 	public static inline function is(v:Dynamic, t:Dynamic):Bool {
@@ -69,7 +69,6 @@ import js.Syntax;
 		return x <= 0 ? 0 : Math.floor(Math.random() * x);
 	}
 
-	// (the native classes by name, where the program resolves classes by name)
 	static function __init__():Void untyped {
 		__feature__("Type.resolveClass", {
 			js.Hx.classes["String"] = String;
