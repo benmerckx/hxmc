@@ -303,10 +303,18 @@ class LinkWasm {
 				s.u8(Op.End);
 				continue;
 			}
+			if (WasmGen.isI32Global(g)) {
+				s.u8(Enc.I32);
+				s.u8(1);
+				s.u8(Op.I32Const);
+				Enc.sleb(s, g == WasmGen.SP ? stackTop : g == WasmGen.STACK_LO ? stackTop - stackSize : 0);
+				s.u8(Op.End);
+				continue;
+			}
 			s.u8(Enc.I64);
 			s.u8(1);
 			s.u8(Op.I64Const);
-			Enc.sleb(s, g == WasmGen.SP ? stackTop : g == WasmGen.STACK_LO ? stackTop - stackSize : 0);
+			Enc.sleb(s, 0);
 			s.u8(Op.End);
 		}
 		section(m, 6, s);
@@ -648,7 +656,7 @@ class Builtins {
 				Enc.uleb(b, l.globalOf("rt_exn"));
 				o(Op.GlobalGet);
 				Enc.uleb(b, l.globalOf(WasmGen.HANDLER));
-				o(Op.I64Eqz);
+				o(Op.I32Eqz);
 				o(Op.If);
 				b.u8(Enc.VOID);
 				lget(0);
