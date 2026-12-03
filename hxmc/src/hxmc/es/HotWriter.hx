@@ -60,9 +60,9 @@ class HotWriter extends ModuleWriter {
 		hot.save(patch);
 	}
 
-	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
-		super.preparePrinter(p, f, names);
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {
 		p.hot = true;
+		return super.preparePrinter(p, f, part);
 	}
 
 	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>)

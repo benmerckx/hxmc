@@ -58,27 +58,12 @@ class Item {
 	}
 }
 
-// TypeScript: what code names as types. `needs` maps other files' bindings to their file.
-class TypeNames {
-	public final needs = new Map<Sym, Int>();
-	public var enumValue = false;
-
-	public function new() {}
-
-	public function addTo(n:TypeNames) {
-		for (s => from in needs) n.needs.set(s, from);
-		if (enumValue) n.enumValue = true;
-	}
-}
-
 class OutFile {
 	public final id:Int;
 	public final chunk:Splits.Chunk;
 	public final items:Array<Item> = [];
 	// bindings from other files it uses, mapped to their file
 	public final needs = new Map<Sym, Int>();
-	// TypeScript: bindings it only names as types get type-only imports
-	public final names = new TypeNames();
 	public final inits:Array<Fn> = [];
 	public var file:Null<String>;
 	// modules: its output path, and the files it imports in order
@@ -252,8 +237,9 @@ abstract class Generator {
 	// modules: a file with no values is imported for its types only
 	function hasValue(f:OutFile):Bool return true;
 
-	// `names` collects what this part of the file names as types (TsWriter)
-	function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {}
+	// Sets up a printer for f. A `part` of f is printed beside its other parts, so what it collects must go into copies
+	// of its own; the function returned merges them into f's once all parts are printed (TsWriter's type names).
+	function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> return null;
 
 	// top-level declarations of untyped code, made global
 	function globalized(init:Array<St>):Array<St> return [];
@@ -673,25 +659,26 @@ abstract class Generator {
 		sys.io.File.saveContent(path, r.code + (StringTools.endsWith(r.code, "\n") ? "" : "\n") + "//# sourceMappingURL=" + url + "\n");
 	}
 
-	// Printers run in parallel, so nothing they ask of the generator may change it. Each part of a file gets its own
-	// piece of the source map and its own `names`, which the file collects afterwards.
-	function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
+	function printer(f:OutFile):Printer return newPrinter(f, false).p;
+
+	// Printers run in parallel, so nothing they ask of the generator may change it. A part of a file gets its own piece
+	// of the source map, and `merge` adds what else it collected to the file's.
+	function newPrinter(f:OutFile, part:Bool):{p:Printer, merge:Null<Void->Void>} {
 		var p = new Printer(tight);
-		if (names == null) names = f.names;
-		preparePrinter(p, f, names);
+		var merge = preparePrinter(p, f, part);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
 		p.accessor = accessors.accessorEx;
 		p.backed = accessors.backedEx;
-		p.smap = smap != null ? smap : f.smap;
-		return p;
+		p.smap = part && f.smap != null ? f.smap.child() : f.smap;
+		return {p: p, merge: merge};
 	}
 
 	// Prints each statement (with the blank lines after it) as its own part, all in parallel, so one big file does not
 	// hold up the rest.
 	function printAll(docs:Array<Array<St>>):Array<String> {
-		var parts:Array<{f:OutFile, from:Int, to:Int, smap:Null<SourceMap>, names:Null<TypeNames>}> = [];
+		var parts:Array<{f:OutFile, from:Int, to:Int, printer:{p:Printer, merge:Null<Void->Void>}}> = [];
 		for (f in files) {
 			var pieces = docs[f.id], i = 0;
 			while (i < pieces.length) {
@@ -701,8 +688,7 @@ abstract class Generator {
 					f: f,
 					from: i,
 					to: j,
-					smap: f.smap == null ? null : f.smap.child(),
-					names: typed ? new TypeNames() : null
+					printer: newPrinter(f, true)
 				});
 				i = j;
 			}
@@ -710,14 +696,15 @@ abstract class Generator {
 		var texts = [for (_ in parts) ""];
 		parallel([for (k in 0...parts.length) k], k -> {
 			var x = parts[k];
-			var p = printer(x.f, x.smap, x.names);
+			var p = x.printer.p;
 			for (i in x.from...x.to) p.statement(docs[x.f.id][i]);
 			texts[k] = p.toString();
 		});
 		var out = [for (_ in files) new StringBuf()];
 		for (k in 0...parts.length) {
 			out[parts[k].f.id].add(texts[k]);
-			if (parts[k].names != null) parts[k].names.addTo(parts[k].f.names);
+			var merge = parts[k].printer.merge;
+			if (merge != null) merge();
 		}
 		return [for (b in out) b.toString()];
 	}

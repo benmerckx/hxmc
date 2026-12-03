@@ -196,18 +196,18 @@ class ModuleWriter extends Generator {
 			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
 		}
 		// TypeScript: files used only for types get `import type`, which does not run them.
-		var typeFiles = [];
-		for (s => from in f.names.needs) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
+		var typeFiles = [], typeNeeds = typeNeeds(f);
+		for (s => from in typeNeeds) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
 		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
 		for (d in typeFiles) {
-			var names = [for (s => from in f.names.needs) if (from == d && !f.needs.exists(s)) s.name];
+			var names = [for (s => from in typeNeeds) if (from == d && !f.needs.exists(s)) s.name];
 			names.sort(Reflect.compare);
 			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, this.files[d].path)) + ";\n");
 		}
 		// @:jsRequire modules. A CommonJS module's `module.exports` is its default export. Relative paths are relative
 		// to the main output file, as in Genjs's single file.
 		for (r in requires) {
-			var type = if (f.needs.exists(r.sym)) "" else if (f.names.needs.exists(r.sym)) "type " else continue;
+			var type = if (f.needs.exists(r.sym)) "" else if (typeNeeds.exists(r.sym)) "type " else continue;
 			var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
 			var from = " from " + Printer.quote(mod) + ";\n";
 			if (r.path == null || r.path == "default") b.add("import " + type + (r.whole ? "* as " : "") + r.sym.name + from) else {
@@ -225,7 +225,13 @@ class ModuleWriter extends Generator {
 	// ------------------------------------------------------------------ layout hooks
 
 	// A split's call site loads the modules its code needs.
-	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) p.splitImport = id -> splitImports.splitImport(f.id, id);
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {
+		p.splitImport = id -> splitImports.splitImport(f.id, id);
+		return super.preparePrinter(p, f, part);
+	}
+
+	// TypeScript: the bindings f names as types, mapped to their file (-1: a module import)
+	function typeNeeds(f:OutFile):Map<Sym, Int> return [];
 
 	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
 

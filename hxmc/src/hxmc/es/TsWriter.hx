@@ -12,6 +12,19 @@ import haxe.io.Path;
 
 using StringTools;
 
+// what a file's code names as types. `needs` maps other files' bindings to their file (-1: a module import).
+class TypeNames {
+	public final needs = new Map<Sym, Int>();
+	public var enumValue = false;
+
+	public function new() {}
+
+	public function addTo(n:TypeNames) {
+		for (s => from in needs) n.needs.set(s, from);
+		if (enumValue) n.enumValue = true;
+	}
+}
+
 // The writer for TypeScript output (an output file named .ts). On top of ModuleWriter it adds type
 // annotations (Ts), field declarations, casts where TypeScript is stricter than Haxe, abstract types and
 // _externs.d.ts. See docs/js.md.
@@ -30,9 +43,28 @@ class TsWriter extends ModuleWriter {
 
 	override public function enumIndex():Null<Sym> return indexSym;
 
-	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
+	// what each file names as types, by file id. Only filled while nothing runs in parallel (namesOf).
+	final typeNames = new Map<Int, TypeNames>();
+
+	function namesOf(f:OutFile):TypeNames {
+		var n = typeNames.get(f.id);
+		if (n == null) typeNames.set(f.id, n = new TypeNames());
+		return n;
+	}
+
+	override function typeNeeds(f:OutFile):Map<Sym, Int> {
+		var n = typeNames.get(f.id);
+		return n == null ? [] : n.needs;
+	}
+
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {
+		var own = namesOf(f), names = part ? new TypeNames() : own;
 		p.types = newTs(f, names);
-		super.preparePrinter(p, f, names);
+		var merge = super.preparePrinter(p, f, part);
+		return !part ? merge : () -> {
+			if (merge != null) merge();
+			names.addTo(own);
+		}
 	}
 
 	function newTs(f:OutFile, names:TypeNames):Ts return new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
@@ -99,7 +131,8 @@ class TsWriter extends ModuleWriter {
 
 	override function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {
 		if (indexFiles.exists(f.id)) names.push(as(indexSym, "index"));
-		if (f.names.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
+		var n = typeNames.get(f.id);
+		if (n != null && n.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
 	}
 
 	// Typed as any: overloads, and the two-step constructors from ES6Ctors, which subclasses call without arguments.
@@ -188,7 +221,7 @@ class TsWriter extends ModuleWriter {
 	// Casts.hx decides the shape of each type.
 	function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = newTs(file, file.names);
+		var ts = newTs(file, namesOf(file));
 		var branded = false;
 		for (a => x in abstractTypes) if (x.file == file.id && Casts.branded(a)) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
