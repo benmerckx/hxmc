@@ -52,9 +52,32 @@ class TsWriter extends ModuleWriter {
 		return n;
 	}
 
-	override function typeNeeds(f:OutFile):Map<Sym, Int> {
+	// the bindings f names as types, mapped to their file (-1: a module import)
+	public function typeNeeds(f:OutFile):Map<Sym, Int> {
 		var n = typeNames.get(f.id);
 		return n == null ? [] : n.needs;
+	}
+
+	// Files used only for types get `import type`, which does not run them.
+	override function fileImports(b:StringBuf, f:OutFile, path:String) {
+		super.fileImports(b, f, path);
+		var typeFiles = [], typeNeeds = typeNeeds(f);
+		for (s => from in typeNeeds) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
+		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
+		for (d in typeFiles) {
+			var names = [for (s => from in typeNeeds) if (from == d && !f.needs.exists(s)) s.name];
+			names.sort(Reflect.compare);
+			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(ModuleWriter.rel(path, this.files[d].path)) + ";\n");
+		}
+	}
+
+	// so do modules used only for types
+	override function requireImports(b:StringBuf, f:OutFile, path:String) {
+		var typeNeeds = typeNeeds(f);
+		for (r in requires) {
+			var type = if (f.needs.exists(r.sym)) "" else if (typeNeeds.exists(r.sym)) "type " else continue;
+			requireImport(b, r, path, type);
+		}
 	}
 
 	override function preparePrinter(p:Printer, f:OutFile, part:Bool):Null<Void->Void> {

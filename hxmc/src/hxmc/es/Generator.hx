@@ -58,6 +58,9 @@ class Item {
 	}
 }
 
+// an extern with @:jsRequire or @:js.import, bound to `sym`. `esm` means an `import` statement, even in a bundle.
+typedef Require = {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}
+
 class OutFile {
 	public final id:Int;
 	public final chunk:Splits.Chunk;
@@ -105,8 +108,8 @@ abstract class Generator {
 	final localNames = new Map<String, Bool>();
 	// whether code uses an interface as a value (instanceof)
 	var interfaceValues = false;
-	// externs with @:jsRequire or @:js.import. `esm` means an `import` statement, even in a bundle.
-	final requires = new Map<String, {sym:Sym, module:String, path:Null<String>, whole:Bool, esm:Bool}>();
+	// externs with @:jsRequire or @:js.import, by path
+	final requires = new Map<String, Require>();
 	var mainCode:Array<St> = [];
 	final kids = new Map<TClass, Array<TClass>>();
 	final splitCalls = new haxe.ds.ObjectMap<TExpr, SplitPoint>();
