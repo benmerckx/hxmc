@@ -1,0 +1,11 @@
+exit 0
+Utf16Units.hx:35: 0 true true 0
+Utf16Units.hx:35: 5 true true 5
+Utf16Units.hx:35: 4 true true 4
+Utf16Units.hx:35: 4 false true 4
+Utf16Units.hx:35: 8 false true 8
+Utf16Units.hx:35: 16 false true 16
+Utf16Units.hx:35: 300 false true 300
+Utf16Units.hx:37: 0061 00E9 20AC D83D DE00
+Utf16Units.hx:38: true, true
+Utf16Units.hx:40: true

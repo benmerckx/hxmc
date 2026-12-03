@@ -52,7 +52,7 @@ class ComException extends haxe.Exception {
 		var n = K.FormatMessageW(0x1300, Ptr.nil(), hr, 0, buf, 0, Ptr.nil());
 		var p = Mem.getPtr(buf, 0);
 		if (n <= 0 || p.isNull()) return null;
-		var s = @:privateAccess hxmc.rt.ComKind.ofUnits(p, n);
+		var s = hxmc.unsafe.Utf16.ofUnits(p, n);
 		K.LocalFree(p);
 		return StringTools.rtrim(s);
 	}

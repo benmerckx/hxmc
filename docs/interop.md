@@ -919,8 +919,9 @@ Raw memory is only allowed in `@:hxmc.unsafe` code. Raw means:
 A C function counts through its types: `Posix.close(fd)` or `LibC.rand()`
 is not raw, `LibC.malloc(n)` is (it returns a `Ptr`). Declaring C functions,
 struct fields or class fields of raw types is not a use; reading them is.
-`Span`, `ReadOnlySpan`, `@:hxmc.struct` values and `hxmc.Platform`'s
-constants are not raw.
+`Span`, `ReadOnlySpan`, `@:hxmc.struct` values, `hxmc.Platform`'s
+constants and `hxmc.objc.Selector` (an interned name, though over a `Ptr`)
+are not raw.
 
 Two forms mark a function (or every function of a class) as trusted:
 
@@ -965,6 +966,27 @@ the rule.
 An address of a heap object (`Mem.addr`) is valid only until the next GC
 point. The compiler rejects one that is live across a GC point outside
 GC-free `@:hxmc.unsafe` code.
+
+### UTF-16 units
+
+`hxmc.unsafe.Utf16` copies Haxe strings to and from UTF-16 units outside
+the GC heap, for APIs that speak UTF-16 (CFString, COM's wide strings and
+BSTRs, JNI's `jstring`). Unit for unit, never through UTF-8, so a lone
+surrogate survives; and as a string keeps a byte per unit where every unit
+fits, either side may be Latin-1 too.
+
+| | |
+| --- | --- |
+| `copyUnits(s, p)` | `s.length` units of `s` at `p`, two bytes each, no terminator (`@:hxmc.unsafe`) |
+| `isLatin1(s)`, `copyLatin1(s, p)` | whether `s` has a byte per unit; its units at `p`, a byte each |
+| `ofUnits(p, n)` | the string of the `n` units at `p` (one-byte where they fit) |
+| `ofLatin1(p, n)` | the string of the `n` Latin-1 bytes at `p` |
+
+Every function copies: no address in the GC heap reaches the caller, so
+the memory is the caller's to pass to any call. A declaration's conversion
+is one `@:hxmc.unsafe(gc)` function over them (an `NSString`'s, a COM
+wrapper's), and its users hold typed values only. `Utf16Units` checks them,
+COM's strings use them.
 
 ### WebAssembly
 
@@ -1640,7 +1662,10 @@ counted. Where references cross:
   unit for unit (both are UTF-16, one byte per unit where every unit
   fits), not through UTF-8: a lone surrogate survives, and a long string
   converts many times faster. Ids are `Ptr` there; `cast` makes one an
-  `NSString` of the declarations.
+  `NSString` of the declarations. Declarations that have `NSString` can
+  convert themselves, typed, over `hxmc.unsafe.Utf16` ([UTF-16
+  units](#utf-16-units)) and CoreFoundation's own functions, so code using
+  them holds no `Ptr`.
 - **Weak fields**: `@:hxmc.weak var owner:Null<NSView>` holds no reference;
   reading it gives nil once the object is gone, so its type must be
   `Null<...>` (as Swift's weak variables are optional). Its variable is a cell
