@@ -1,0 +1,32 @@
+exit 0
+BasicIsOf.hx:74: 0000000 - - yyyn other
+BasicIsOf.hx:74: 1100001 - - yyxx Int 0
+BasicIsOf.hx:74: 1100001 - - yyxx Int 5
+BasicIsOf.hx:74: 1100001 - - yyxx Int -7
+BasicIsOf.hx:74: 1100001 - - yyxx Int 1000000
+BasicIsOf.hx:74: 1100001 - - yyxx Int 2147483647
+BasicIsOf.hx:74: 1100001 - - yyxx Int 3
+BasicIsOf.hx:74: 1100001 - - yyxx Int 0
+BasicIsOf.hx:74: 0100001 - - xyxx Float 2.5
+BasicIsOf.hx:74: 0100001 - - xyxx Float 1e+300
+BasicIsOf.hx:74: 0100001 - - xyxx Float NaN
+BasicIsOf.hx:74: 0100001 - - xyxx Float Infinity
+BasicIsOf.hx:74: 0100001 - - xyxx Float 2147483648
+BasicIsOf.hx:74: 0100001 - - xyxx Float -2147483648
+BasicIsOf.hx:74: 0010001 - - xxyx Bool true
+BasicIsOf.hx:74: 0010001 - - xxyx Bool false
+BasicIsOf.hx:74: 0001001  - xxxy String 
+BasicIsOf.hx:74: 0001001 str - xxxy String str
+BasicIsOf.hx:74: 0001001 ☃ - xxxy String ☃
+BasicIsOf.hx:74: 0000101 - 0 xxxx other
+BasicIsOf.hx:74: 0000101 - 2 xxxx other
+BasicIsOf.hx:74: 0000011 - - xxxx other
+BasicIsOf.hx:74: 0000001 - - xxxx other
+BasicIsOf.hx:74: 0000001 - - xxxx other
+BasicIsOf.hx:74: 0000001 - - xxxx other
+BasicIsOf.hx:74: 0000001 - - xxxx other
+BasicIsOf.hx:74: 0000001 - - xxxx other
+BasicIsOf.hx:77: [true,true,true,false,true,true]
+BasicIsOf.hx:79: [false,true,true]
+BasicIsOf.hx:80: IF- -F- IF- --S ---
+BasicIsOf.hx:88: 3 27

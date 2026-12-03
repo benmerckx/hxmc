@@ -180,11 +180,15 @@ The program's classes take their type indices in preorder (`Lower.finish`),
 so an instance of a class or of a subclass is one unsigned comparison of
 its type index against the class's span (`MemLower.instOf`; null is no
 instance). Catch clauses test so, and `Std.isOfType`, `Std.downcast` and
-`cast` of a class literal (`FnLower.instClass`); interfaces, extern
-classes (String, Array, Date, the boxes), the runtime's types and the
-code of Mir macros' bundles (`Lower.classSpans`: a later bundle's class
-may extend an earlier one's, outside its span) go through `hx_is`, which
-walks the superclasses.
+`cast` of a class literal (`FnLower.instClass`). Those of the basic types
+(Int, Float, Bool, String, Array, Date: `FnLower.basicRange`), catch
+clauses' included, compare the type index inline too (`MirBuild.isBasic`):
+a Float is a box of either number, a String either string type; an Int's
+test of a Float's box takes a whole value in Int's range on a cold path,
+as `hx_is` does. Interfaces, other extern classes, `Dynamic`, enums, the
+runtime's types and the code of Mir macros' bundles (`Lower.classSpans`: a
+later bundle's class may extend an earlier one's, outside its span) go
+through `hx_is`, which walks the superclasses.
 
 ### Compressed references
 

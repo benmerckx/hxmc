@@ -342,6 +342,12 @@ class Lower {
 	// keeps one branch (its symbols stay out of the other targets' links).
 	// An expression nothing changes in is kept; statement lists are copied
 	// while binding the body's calls and folding target constants.
+	static function basicTest(t:Ex):Bool
+		return switch t {
+			case EType(r): FnLower.basicRange(r) != null;
+			case _: false;
+		}
+
 	function bindHosts(fi:FuncInfo) {
 		function fold(e:Ex):Ex {
 			return switch e {
@@ -458,6 +464,11 @@ class Lower {
 			case ECallAnon(n, s, o, args):
 				var x = ex(o), xs = exs(args);
 				x == o && xs == args ? e : ECallAnon(n, s, x, xs);
+			case ECallHost("hx_is", args, ret) if (args.length == 2 && basicTest(args[1])):
+				// (a basic type's test stays the runtime's name: MirBuild.isBasic
+				// expands it inline, without a call)
+				var xs = exs(args);
+				xs == args ? e : ECallHost("hx_is", xs, ret);
 			case ECallHost(n, args, ret):
 				var xs = exs(args);
 				// (the safe region's markers stay calls by symbol: Facts tells
