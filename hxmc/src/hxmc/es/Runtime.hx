@@ -6,7 +6,7 @@ import core.TType;
 
 using StringTools;
 
-// Builds the `$hx` runtime object from js.Hx (hxmc-es/js/Hx.hx). Only the fields the program uses are emitted, plus
+// Builds the `$hx` runtime object from js.Hx (hxmc/portable/js/Hx.hx). Only the fields the program uses are emitted, plus
 // the fields those read. `@:needs` lists extra dependencies that untyped code hides. `@:key` renames a field.
 class Runtime {
 	static final NEEDS = Meta.Custom(":needs");
