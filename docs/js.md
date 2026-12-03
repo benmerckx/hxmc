@@ -9,7 +9,7 @@ a macro (`haxe.macro.Compiler.setCustomJSGenerator`) replaces both.
 The output is ES2022 and nothing older: classes with static fields and
 `static {}` blocks, `#private`, `??`, `?.`, arrows, `const` and `let`. The
 generator brings its own `js.Boot`, `Type`, `Reflect` and `Std`
-(`hxmc/portable/hxmc-es`), which replace the std's because they read the data
+(`hxmc/portable/js/_std`), which replace the std's because they read the data
 the generator writes ([Reflection](#reflection)).
 
 ## Flags
@@ -176,7 +176,7 @@ it:
 | `$hx.closures` | object: bound methods | a method is used as a value |
 
 The runtime `$hx` is the Haxe class `js.Hx`
-(`hxmc/portable/hxmc-es/js/Hx.hx`). Only the parts the program uses are
+(`hxmc/portable/js/Hx.hx`). Only the parts the program uses are
 emitted, as program code.
 
 The rest reads plain JavaScript. An object's class is its `constructor`; a
@@ -415,7 +415,7 @@ or removed), another kind of declaration changes (an interface), or the patch
 needs runtime parts the running program lacks.
 
 A patch is an ordinary module that imports what it changes and calls
-`js.Hot` (`hxmc/portable/hxmc-es/js/Hot.hx`):
+`js.Hot` (`hxmc/portable/js/Hot.hx`):
 
 ```js
 import { Counter } from "../Counter.js";

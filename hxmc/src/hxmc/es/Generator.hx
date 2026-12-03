@@ -151,15 +151,13 @@ abstract class Generator {
 		stdPaths = [for (p in com.classPaths.filter(p -> p.isStdPath() || p.scope == StdTarget)) core.Path.getFullPath(p.path)];
 	}
 
-	// Puts hxmc-es (our own js.Boot, Type, Reflect, Std) ahead of the std. It sits beside js/Bundle.hx in
-	// hxmc/portable, much like the std's js/ and js/_std/.
+	// Puts our own js.Boot, Std, Type and Reflect (hxmc/portable/js/_std) ahead of the std's. Genjs never sees them.
 	static function overrideStd(com:context.Common.CommonContext) {
 		var base = null;
-		com.classPaths.iter(cp -> if (base == null && cp.path != "" && sys.FileSystem.exists(haxe.io.Path.addTrailingSlash(cp.path) + "js/Bundle.hx"))
-			base = haxe.io.Path.addTrailingSlash(cp.path) + "hxmc-es/");
-		if (base == null || !sys.FileSystem.exists(base))
-			core.Error.abort("js.mode: hxmc's std for JavaScript (hxmc-es beside js/Bundle.hx) is not on the class path", core.Globals.nullPos);
-		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base + "_std/", StdTarget));
+		com.classPaths.iter(cp -> if (base == null && cp.path != "" && sys.FileSystem.exists(haxe.io.Path.addTrailingSlash(cp.path) + "js/_std/js/Boot.hx"))
+			base = haxe.io.Path.addTrailingSlash(cp.path) + "js/_std/");
+		if (base == null)
+			core.Error.abort("js.mode: hxmc's js package (hxmc/portable) is not on the class path", core.Globals.nullPos);
 		com.classPaths.add(new core.ClassPath.DirectoryClassPath(base, StdTarget));
 	}
 
