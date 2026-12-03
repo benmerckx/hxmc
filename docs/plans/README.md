@@ -11,6 +11,7 @@ what, why, and the approach decided. What comes next and in which order:
 | [low-latency-gc.md](low-latency-gc.md) | an opt-in low-latency collector (`-D hxmc.gc=low-latency`): a non-moving old space marked and swept in slices, as OCaml's |
 | [io.md](io.md) | completion-based I/O (io_uring, IOCP): off-heap buffers, system calls, blocking calls |
 | [heap-layout.md](heap-layout.md) | the object header, Bytes, strings and arrays |
+| [dynamic-words.md](dynamic-words.md) | numbers in `Dynamic` without boxes: why `Dynamic` keeps its boxes, the opt-in `hxmc.Value` proposed instead, measurements |
 | [codegen.md](codegen.md) | escape analysis, allocation folding, debugging information |
 | [llvm.md](llvm.md) | experimental: Mir through LLVM (`-D hxmc.llvm`), the mapping, status and next steps |
 | [native-perf.md](native-perf.md) | the native back end as fast as LLVM: the gap harness, measurements, missed transformations |
