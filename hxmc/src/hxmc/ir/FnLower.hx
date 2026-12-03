@@ -1931,6 +1931,15 @@ class FnLower {
 					out.push(SIf(ENot(EInstOf(ci, ELocal(lo))), vector(SSet(r, ECallHost("hx_cast", vector(ELocal(lo), EType(TRClass(ci))), TRef(RAny)))), vector()));
 					return coerce(ELocal(r), TRef(RAny), tyOf(e));
 				}
+				var b = basicOf(mt);
+				if (b != null) {
+					// of a basic type: hx_is inline (MirBuild.isBasic), hx_cast when it fails
+					var lo = asLocal(x, TRef(RAny));
+					var r = newLocal("cast", TRef(RAny));
+					out.push(SSet(r, ELocal(lo)));
+					out.push(SIf(ENot(ECallHost("hx_is", vector(ELocal(lo), EType(b)), TBool)), vector(SSet(r, ECallHost("hx_cast", vector(ELocal(lo), EType(b)), TRef(RAny)))), vector()));
+					return coerce(ELocal(r), TRef(RAny), tyOf(e));
+				}
 				var c = temp(TRef(RAny), ECallHost("hx_cast", vector(x, EType(typeRef(mt))), TRef(RAny)));
 				coerce(c, TRef(RAny), tyOf(e));
 			case TTypeExpr(mt):
@@ -3436,6 +3445,18 @@ class FnLower {
 				out.push(SSet(r, ENull(TRef(RAny))));
 				out.push(SIf(EInstOf(ci, x), vector(SSet(r, x)), vector()));
 				coerce(ELocal(r), TRef(RAny), tyOf(e));
+			case "Std_isOfType" if (cargs.length == 2 && basicType(cargs[1]) != null && !Ir.isWord(tyOf(cargs[0]))):
+				// Std.isOfType(v, T) of a basic type (basicRange): hx_is, which
+				// MirBuild expands inline, not Std_isOfType's call
+				var x = coerce(value(cargs[0]), tyOf(cargs[0]), TRef(RAny));
+				coerce(ECallHost("hx_is", vector(x, EType(basicType(cargs[1]))), TBool), TBool, tyOf(e));
+			case "Std_downcast" if (cargs.length == 2 && basicType(cargs[1]) != null):
+				var t = basicType(cargs[1]);
+				var x = ELocal(asLocal(coerce(value(cargs[0]), tyOf(cargs[0]), TRef(RAny)), TRef(RAny)));
+				var r = newLocal("down", TRef(RAny));
+				out.push(SSet(r, ENull(TRef(RAny))));
+				out.push(SIf(ECallHost("hx_is", vector(x, EType(t)), TBool), vector(SSet(r, x)), vector()));
+				coerce(ELocal(r), TRef(RAny), tyOf(e));
 			case "Std_isOfType" if (cargs.length == 2 && typeObjectKind(cargs[1]) >= 0):
 				// Std.isOfType(v, Class), (v, Enum): whether v is a type object of a
 				// class or of an enum (hx_is_typeobj; hx_is knows no such type)
@@ -3532,6 +3553,38 @@ class FnLower {
 		if (!Lower.classSpans) return null;
 		return switch mt {
 			case TClassDecl(c) if (!c.hasClassFlag(CExtern) && !c.hasClassFlag(CInterface) && !c.clKind.match(KTypeParameter(_)) && !ObjC.isMode(c)): classOrBox(c);
+			case _: null;
+		}
+	}
+
+	// the basic type the type expression x names (basicRange), or null
+	function basicType(x:TExpr):Null<TypeRef> {
+		return switch strip(x).eexpr {
+			case TTypeExpr(mt): basicOf(mt);
+			case _: null;
+		}
+	}
+
+	function basicOf(mt:ModuleType):Null<TypeRef> {
+		var t = switch mt {
+			case TClassDecl(c) if (c.hasClassFlag(CExtern) && !ObjC.isMode(c)): TRBuiltin(Lower.nativeName(c));
+			case TAbstractDecl(a): TRBuiltin(Lower.ident(a.aPath.pack, a.aPath.name));
+			case _: null;
+		}
+		return t != null && basicRange(t) != null ? t : null;
+	}
+
+	// the type indices hx_is (Dyn.isOf) accepts for a basic type, first and
+	// last (MirBuild.isBasic tests them inline; an Int's test also takes a
+	// whole Float's box, by the runtime); null for another type
+	public static function basicRange(t:TypeRef):Null<Array<Int>> {
+		return switch t {
+			case TRBuiltin("Int"): [hxmc.Abi.T_BOXINT, hxmc.Abi.T_BOXINT];
+			case TRBuiltin("Float"): [hxmc.Abi.T_BOXINT, hxmc.Abi.T_BOXFLOAT];
+			case TRBuiltin("Bool"): [hxmc.Abi.T_BOXBOOL, hxmc.Abi.T_BOXBOOL];
+			case TRBuiltin("Array"): [hxmc.Abi.T_ARRAY, hxmc.Abi.T_ARRAY];
+			case TRBuiltin("Date"): [hxmc.Abi.T_DATE, hxmc.Abi.T_DATE];
+			case TRBuiltin("String"): [hxmc.Abi.T_STRING, hxmc.Abi.T_STRING1];
 			case _: null;
 		}
 	}
