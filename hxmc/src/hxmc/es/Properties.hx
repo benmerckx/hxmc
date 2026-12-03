@@ -6,40 +6,27 @@ import core.TType;
 import core.TFunctions.*;
 import core.Meta;
 
-// Properties that JavaScript sees as properties (docs/js.md): a Haxe property whose reads and writes are each `get`,
-// `set` or `never` is a JS accessor of its name (`get x() {...}`, `set x(v) {...}`), and its accessors' calls `o.x` and
-// `o.x = v`; its storage (@:isVar) the class's #private field (`#x`), where only the class's code uses it and reflection
-// does not (stored, reflected, storageNamed).
+// Turns Haxe properties into JavaScript accessors (`get x()`, `set x(v)`), with @:isVar storage in a #private field.
+// See docs/js.md for when this applies.
 //
-// A property and its accessors form a family with the ones that override or implement them: subclasses' accessors, the
-// interfaces' declarations. The code that reads `o.x` reads whichever class's accessor is behind `o`, so a family takes
-// the new form as a whole or not at all (any extern member, or a member property of another shape, keeps it as it is).
+// A property, its overrides and its interface declarations form a family. `o.x` runs whichever accessor is behind `o`,
+// so a family changes as a whole or not at all.
 //
-// A family's getters, or its setters, stay methods (`get_x`, `set_x`, which the JS accessor calls) where something
-// needs one of them as a method: a setter whose call's value is used (`a = o.x = v`: JS's `o.x = v` is `v`, the
-// method's result may be another), an accessor taken as a value, named dynamically (through a structure, Dynamic,
-// untyped code, a string), dynamic, kept (@:keep) or exposed (@:expose).
-//
-// The families come from the types; what the code does with the accessors, from the lowerings (Lowering notes it,
-// the replay tells it here); `decide` settles it before anything is assembled or printed, which then only asks.
-// (Reflect.getProperty and setProperty find the JS accessor by the property's name: such properties are not in
-// `$hx.properties`.)
+// The lowerings report what the code does with accessors (called, taken, named...). `decide` then settles every family
+// before printing starts. After that, the printers only ask.
 class Properties {
 	public final families:Array<Family> = [];
 
-	// accessor field to its family (the families that change: those that may, until `decide`)
+	// Only families that may still change are in here.
 	final byAccessor = new ObjectMap<TClassField, Family>();
-	// the properties that change (decide)
 	final changed = new ObjectMap<TClassField, Bool>();
-	// the properties with storage (@:isVar), their classes, their families: the storage a #private field of the class,
-	// which only its code reads (`#x` is the class body's)
+	// A #private field is only visible to its own class body, so we track which class owns each storage.
 	final owners = new ObjectMap<TClassField, TClass>();
 	final storage = new ObjectMap<TClassField, Family>();
-	// what the code names dynamically (`'` + a string constant's), untyped code's words
+	// String constants are stored with a leading `'`.
 	final names = new StringMap<Bool>();
 	final words = new StringMap<Bool>();
 
-	// (the program's classes)
 	public function new(com:generators.Gctx) {
 		var classes = [for (t in com.types) switch t {
 			case TClassDecl(c) if (!c.clKind.match(KAbstractImpl(_) | KModuleFields(_))): c;
@@ -70,7 +57,7 @@ class Properties {
 			b.merged = a;
 		}
 
-		// the class or interface that declares p for c (its own field, or an ancestor's)
+		// Finds the class or interface that declares `name` for c.
 		function decl(c:TClass, name:String):Null<{c:TClass, p:TClassField}> {
 			var p = own(c, name);
 			if (p != null) return p.cfKind.match(Var(_)) ? {c: c, p: p} : null;
@@ -84,7 +71,6 @@ class Properties {
 			return c.clSuper == null ? null : decl(c.clSuper.cls, name);
 		}
 
-		// the declarations
 		for (c in classes) for (p in c.clFields) if (isProperty(p)) familyOf(c, p);
 		for (c in classes) for (p in c.clStatics) if (isProperty(p)) {
 			var f = new Family(realName(p));
@@ -97,7 +83,7 @@ class Properties {
 			if (s != null) add(f, s, false);
 		}
 
-		// a class's declarations joined to its interfaces'
+		// Join each class's families with its interfaces' families.
 		function interfaces(c:TClass, into:Array<TClass>) {
 			for (i in c.clImplements) if (into.indexOf(i.cls) < 0) {
 				into.push(i.cls);
@@ -110,7 +96,6 @@ class Properties {
 			for (i in is) for (ip in i.clFields) if (byDecl.exists(ip)) {
 				var mine = decl(c, realName(ip));
 				if (mine == null || !byDecl.exists(mine.p)) {
-					// (declared otherwise here: a family that cannot change)
 					family(ip).excluded = 'implemented by ${dotPath(c)} as a field of another kind';
 					continue;
 				}
@@ -118,7 +103,6 @@ class Properties {
 			}
 		}
 
-		// the accessors, and their overrides
 		for (c in classes) for (a in c.clFields) {
 			var n = realName(a);
 			var getter = StringTools.startsWith(n, "get_");
@@ -128,8 +112,7 @@ class Properties {
 			add(family(d.p), a, getter);
 		}
 
-		// (a subclass's field of the name, outside the family: the property redeclared, which a JavaScript accessor of the
-		// ancestor's would answer for)
+		// A subclass field with the same name outside the family would be hidden by the ancestor's JS accessor.
 		for (c in classes) for (x in c.clFields) {
 			var s = c.clSuper;
 			while (s != null) {
@@ -142,15 +125,14 @@ class Properties {
 			}
 		}
 
-		// what each family's members are
 		for (f in families) if (f.merged == null && f.excluded == null) {
 			var p0 = f.decls[0].p;
 			for (d in f.decls) {
 				if (hasClassFlag(d.c, CExtern)) f.excluded = 'extern ${dotPath(d.c)}';
 				else if (d.p.cfName != p0.cfName) f.excluded = 'named ${p0.cfName} and ${d.p.cfName} in the output';
 				else {
-					// (an ancestor's field of its name, outside the family; or a native ancestor, whose members the extern
-					// may not declare: haxe.Exception's `message` reads js.lib.Error's, which js.lib.Error leaves out)
+					// Extern ancestors may have members their extern does not declare. For example, haxe.Exception's
+					// `message` reads js.lib.Error's, which js.lib.Error leaves out.
 					var s = d.c.clSuper;
 					while (s != null && f.excluded == null) {
 						if (hasClassFlag(s.cls, CExtern)) f.excluded = 'extends extern ${dotPath(s.cls)}';
@@ -163,7 +145,7 @@ class Properties {
 					}
 				}
 			}
-			// (names a class has of its own in JavaScript)
+			// JavaScript classes and functions already own these names.
 			switch p0.cfName {
 				case "constructor" | "__proto__" | "prototype": f.excluded = 'named ${p0.cfName}';
 				case "name" | "length" | "caller" | "arguments" if (f.statics): f.excluded = 'a static named ${p0.cfName}';
@@ -187,32 +169,30 @@ class Properties {
 		}
 	}
 
-	// ---- what the code does (the lowerings' notes, in the program's order)
+	// ---- Reports from the lowerings
 
-	// a call of a method of an accessor's name (args: its arguments; discarded: its value used for nothing)
 	public function called(a:TClassField, args:Int, discarded:Bool) {
 		var f = byAccessor.get(a);
 		if (f == null) return;
 		var getter = f.isGetter(a);
 		if (getter ? args != 0 : args != 1) f.keep(a, "called with other arguments");
+		// JS `o.x = v` evaluates to `v`, but the setter may return something else.
 		else if (!getter && !discarded) f.keep(a, "value used");
 	}
 
-	// a method taken as a value (a closure)
 	public function taken(a:TClassField) {
 		var f = byAccessor.get(a);
 		if (f != null) f.keep(a, "taken as a value");
 	}
 
-	// a field's name read dynamically (a structure's, Dynamic's, js.Syntax.field's)
 	public function named(n:String) names.set(n, true);
 
-	// a string constant (reflection may name an accessor by it: `"get_x"`, never a name @:native gives it)
+	// Reflection may name an accessor by a string like "get_x". It never uses the @:native name.
 	public function string(s:String) names.set("'" + s, true);
 
 	static final fieldWords = ~/(?:\.\s*|["'])([A-Za-z_$][A-Za-z0-9_$]*)/;
 
-	// untyped code (the names it uses as fields: `.name`, or quoted)
+	// Collects the field names that untyped code uses, as `.name` or quoted.
 	public function raw(code:String) {
 		var rest = code;
 		while (fieldWords.match(rest)) {
@@ -221,19 +201,18 @@ class Properties {
 		}
 	}
 
-	// a property's storage read or written by the code of class `by` (null: code outside any class's body: an `__init__`, a
-	// split's initializer)
+	// `by` is null for code outside any class body, such as `__init__` or a split's initializer.
+	// A #private field can only be used inside its own class.
 	public function stored(p:TClassField, by:Null<TClass>) {
 		var c = owners.get(p);
 		if (c != null && c != by) exclude(p, by == null ? "storage used outside a class" : 'storage used by ${dotPath(by)}');
 	}
 
-	// the classes whose instances reflection reads the fields of (Reflect.fields, JSON.stringify), of a value of their type (and
-	// whose class a value gives, Type.getClass: what reflection does with it then, the program does not show)
+	// Classes whose instances reflection may list (Reflect.fields, JSON.stringify). Type.getClass counts too, since we
+	// cannot see what is done with the class afterwards.
 	final reflectedClasses = new ObjectMap<TClass, Bool>();
 
-	// the functions whose arguments' fields reflection reads as fields (FieldNames.READS: but those that read a property
-	// through its accessors, getProperty, setProperty), and those that give a value's class
+	// getProperty and setProperty go through the JS accessor by name, so they do not count.
 	public static function reflects(k:String):Null<Array<Int>> return switch k {
 		case "Reflect.getProperty" | "Reflect.setProperty": null;
 		case "Type.getClass" | "js.Boot.getClass": [0];
@@ -241,7 +220,6 @@ class Properties {
 	}
 
 	public function reflected(t:T) switch follow(t) {
-		// (a class as a value: its instances', Type.getInstanceFields')
 		case TAbstract({aPath: {pack: [], name: "Null" | "Class"}}, [p]): reflected(p);
 		case TAnon(a): switch a.aStatus {
 				case ClassStatics(c): reflectedClasses.set(c, true);
@@ -251,30 +229,28 @@ class Properties {
 		case _:
 	}
 
-	// whether reflection reads the fields of c's instances: as c's, an ancestor's, an interface's
 	function readByReflection(c:TClass):Bool {
 		if (reflectedClasses.exists(c)) return true;
 		for (i in c.clImplements) if (readByReflection(i.cls)) return true;
 		return c.clSuper != null && readByReflection(c.clSuper.cls);
 	}
 
-	// a property's family that cannot change (its storage where the class cannot have it: a static's value set after the class)
 	public function exclude(p:TClassField, why:String) {
 		var f = storage.get(p);
 		if (f != null && f.excluded == null) f.excluded = why;
 	}
 
-	// whether a property has storage its family may give a #private field (Generator asks before `decide`)
+	// Asked by Generator before `decide`.
 	public inline function mayBack(p:TClassField):Bool return storage.exists(p);
 
-	// what the families are, once all the code has told
+	// Call once all the code has been reported.
 	public function decide() {
 		for (f in families) {
 			for (a in f.getters.concat(f.setters)) switch namedHow(a) {
 				case null:
 				case why: f.keep(a, why);
 			}
-			// (storage that reflection may read by the property's name, as Haxe has it: a field, not a #private one)
+			// Reflection reads storage by the property's name, so it must stay a plain field.
 			if (f.excluded == null) for (d in f.decls) if (owners.exists(d.p)) switch storageNamed(d.p) {
 				case null:
 				case why: f.excluded = "storage " + why;
@@ -284,11 +260,10 @@ class Properties {
 		}
 	}
 
-	// whether a property's storage is a #private field (of its class)
+	// Whether the property's storage is a #private field.
 	public inline function backed(p:TClassField):Bool return changed.exists(p) && owners.exists(p);
 
-	// (reading it by name, through a structure or Dynamic, calls the getter: the same value; writing it by name and listing
-	// the fields of a value of no type the program knows, reflection's, differ: docs/js.md)
+	// Reading by name still works, since it calls the getter. Writing by name and listing fields do not (docs/js.md).
 	function storageNamed(p:TClassField):Null<String> {
 		var c = owners.get(p);
 		if (c != null && readByReflection(c)) return "read by reflection";
@@ -303,15 +278,14 @@ class Properties {
 		return null;
 	}
 
-	// ---- the output's (decided: asked in parallel)
+	// ---- Queries after `decide`. These may run in parallel.
 
-	// the family of an accessor that changes, if it is one
 	public inline function familyOf(a:TClassField):Null<Family> return byAccessor.get(a);
 
-	// whether a property keeps Haxe's form (and its place in `$hx.properties`)
+	// Unchanged properties keep their entry in `$hx.properties`.
 	public inline function unchanged(p:TClassField):Bool return !changed.exists(p);
 
-	// a field's name in the code (@:native renames it in the output, and its accessors are `get_<name>` by this one)
+	// The name before @:native. Accessors are named `get_<name>` after this one.
 	public static function realName(cf:TClassField):String {
 		for (m in cf.cfMeta) if (m.meta == Meta.RealPath) switch m.exprs[0].expr {
 			case EConst(String(s, _)): return s;
@@ -320,7 +294,6 @@ class Properties {
 		return cf.cfName;
 	}
 
-	// whether a method has an accessor's name (Lower notes its calls)
 	public static function accessorNamed(cf:TClassField):Bool {
 		if (!cf.cfKind.match(Method(_))) return false;
 		inline function is(n:String) return StringTools.startsWith(n, "get_") || StringTools.startsWith(n, "set_");
@@ -329,7 +302,7 @@ class Properties {
 
 	final owns = new ObjectMap<TClass, StringMap<TClassField>>();
 
-	// c's own instance field of this real name
+	// Looks up by real name. `byName` looks up by output name.
 	function own(c:TClass, name:String):Null<TClassField> {
 		var m = owns.get(c);
 		if (m == null) {
@@ -343,7 +316,6 @@ class Properties {
 	final statics = new ObjectMap<TClass, StringMap<TClassField>>();
 	final fieldsByName = new ObjectMap<TClass, StringMap<TClassField>>();
 
-	// c's statics by their real names
 	function ownStatics(c:TClass):StringMap<TClassField> {
 		var m = statics.get(c);
 		if (m == null) {
@@ -354,7 +326,6 @@ class Properties {
 		return m;
 	}
 
-	// c's own instance fields by their names in the output
 	function byName(c:TClass):StringMap<TClassField> {
 		var m = fieldsByName.get(c);
 		if (m == null) {
@@ -366,27 +337,24 @@ class Properties {
 	}
 
 	function add(f:Family, a:TClassField, getter:Bool) {
-		// (an extern accessor is always inlined: none in the output)
+		// Extern accessors are always inlined.
 		if (hasClassFieldFlag(a, CfExtern)) return;
 		if (getter) f.getters.push(a) else f.setters.push(a);
 	}
 
-	// (TypeScript: `readonly`) a variable only its class's constructor writes, or nothing: `final`, `(default, null)`,
-	// `(default, never)` (not a property's storage, which `isProperty` has)
+	// For TypeScript `readonly`: a variable that only the constructor writes.
 	public static function readonlyVar(f:TClassField):Bool return f.cfKind.match(Var({vRead: AccNormal | AccNo, vWrite: AccNo | AccNever | AccCtor}));
 
-	// (TypeScript: `readonly`) a property JavaScript has as an accessor without a setter
+	// For TypeScript `readonly`: a JS accessor with no setter.
 	public function readonlyProperty(p:TClassField):Bool return !unchanged(p) && !p.cfKind.match(Var({vWrite: AccCall}));
 
-	// `(get|never|null, set|never|null)`, at least one of them a call (with storage, `null` or @:isVar: the output's a #private
-	// field, the class's code reading and writing it)
 	public static function isProperty(p:TClassField):Bool return switch p.cfKind {
 		case Var({vRead: r, vWrite: w}):
 			(r.match(AccCall | AccNever | AccNo) && w.match(AccCall | AccNever | AccNo) && (r == AccCall || w == AccCall));
 		case _: false;
 	}
 
-	// what became of each (-D js.properties=reported)
+	// For -D js.properties=reported.
 	public function report():String {
 		var b = new StringBuf();
 		var pure = 0, keeps = 0, excluded = 0, statics = 0, none = 0;
@@ -395,7 +363,6 @@ class Properties {
 		inline function where(f:Family) return [for (d in f.decls) dotPath(d.c)].join(" ") + "." + f.name;
 		for (f in families) {
 			if (f.getters.length + f.setters.length == 0) {
-				// (its accessors inlined or removed: nothing to generate)
 				none++;
 				continue;
 			}
@@ -439,17 +406,16 @@ class Family {
 	public final setters:Array<TClassField> = [];
 	public var statics = false;
 	public var merged:Null<Family>;
-	// why it keeps its form, if it does
+	// Why the family keeps its Haxe form, or null if it changes.
 	public var excluded:Null<String>;
-	// the accessors that something needs as methods, and why
+	// Accessors that must stay methods, and why.
 	public final kept = new ObjectMap<TClassField, String>();
-	// whether its getters, its setters stay methods (all of them: a call of one may reach another)
+	// All getters (or setters) stay methods together, since a call to one may reach an override.
 	public var keepGetters = false;
 	public var keepSetters = false;
 
 	public function new(name) this.name = name;
 
-	// the property, as the output names it
 	public var property(get, never):TClassField;
 
 	inline function get_property() return decls[0].p;

@@ -12,33 +12,27 @@ import hxmc.es.StaticsPlacement;
 
 using StringTools;
 
-// The modules output (-D js.mode=modules): an ES module per Haxe module, of its path (`pack/A.js`), which imports what
-// it uses of the others; the runtime's module (`_hx.js`); the entry, the main module's file (com.file), which runs the
-// `__init__`s its module cannot (StaticsPlacement) and the main code. A split's code is where it is called, the modules it
-// needs loaded there (`import()`, SplitImports). The files' order is the order ES runs them in (ModuleOrder).
+// The modules output: one ES module per Haxe module, a runtime module (`_hx.js`), and an entry file that runs the main
+// code. See docs/js.md for the layout.
 class ModuleWriter extends Generator {
-	// the files' order (ModuleOrder)
 	public final order:ModuleOrder;
 	final moduleFiles = new Map<String, Int>();
-	// the order in which the files run, simulated (ModuleOrder)
+	// The order ES finishes running the files, as simulated by ModuleOrder.
 	public final finished = new Map<Int, Int>();
-	// the `__init__`s the entry runs (ModulePlacement, lowerLateInits)
+	// `__init__`s that cannot run in their own module. The entry runs them instead.
 	final lateInits:Array<St> = [];
 
 	public function new(com:Gctx, options:Options) {
 		super(com, options);
 		order = new ModuleOrder(this);
-		// (the entry is the main module's file, when they have one path)
 		this.files[0].path = Path.withoutDirectory(this.com.file);
 	}
 
-	// whether file a has run when file b runs (the order simulated: ModuleOrder)
 	public function runsBefore(a:Int, b:Int):Bool {
 		var x = finished.get(a), y = finished.get(b);
 		return x != null && y != null && x < y;
 	}
 
-	// the `__init__`s that cannot run as their module does (ModulePlacement), lowered as the entry's code
 	override function place() {
 		super.place();
 		lowerLateInits();
@@ -64,14 +58,12 @@ class ModuleWriter extends Generator {
 
 	override function exp(s:St):St return st(SExport(s));
 
-	// (the types collected: the entry's clash with a module, the cycles of super classes)
 	override function collect() {
 		super.collect();
 		order.entryClash();
 		order.breakCycles();
 	}
 
-	// the file of a Haxe module
 	public function moduleFile(p:GlobalTypePath):Int {
 		var k = dot(p);
 		var i = moduleFiles.get(k);
@@ -89,27 +81,27 @@ class ModuleWriter extends Generator {
 		return i;
 	}
 
-	// whether a file defines anything (an interface without a value does not)
+	// Interfaces have no runtime value, so a file of only interfaces defines nothing.
 	override function hasValue(f:OutFile):Bool {
 		if (barrelMembers.exists(f.id)) return true;
 		for (item in f.items) switch item.t {
 			case TClassDecl(c) if (hasClassFlag(c, CInterface) && !runtimeInterfaces):
 			case _: return true;
 		}
-		// (an enum abstract's values' object)
+		// Enum abstracts have a values object.
 		for (a in enumObjects) if (abstractTypes.get(a).file == f.id) return true;
 		return false;
 	}
 
-	// a cycle of files where one's class extends another's (`Ast`'s `NodeDefault`, extended by classes of `AstGenerated`
-	// and `Flow`, which `Ast` imports back) that no order of ES imports runs every super class first in, as whichever file
-	// starts first starts the others while it has not run (late: the files that ran too early). Its files import each other
-	// through a file of their own instead, `_cycle<n>`, which re-exports them in the order their classes extend each other
-	// (super classes first): every file imports the cycle's, and what its own code runs at load time is all that runs then.
+	// Some import cycles contain a class whose super class is in another file of the cycle. No import order can then
+	// run every super class first. For example, `Ast` defines `NodeDefault`, which classes in `AstGenerated` and `Flow`
+	// extend, and `Ast` imports both back.
+	// The files of such a cycle import each other through a barrel file `_cycle<n>`. It re-exports them with super
+	// classes first.
 	public final barrelOf = new Map<Int, Int>();
 	public final barrelMembers = new Map<Int, Array<Int>>();
 
-	// the files f imports, the cycles' files through their cycle's file
+	// Replaces imports of cycle members with their barrel.
 	public function barrelDeps(f:OutFile, deps:Array<Int>):Array<Int> {
 		var out = [];
 		for (d in deps) {
@@ -120,7 +112,7 @@ class ModuleWriter extends Generator {
 		return out;
 	}
 
-	// the path of `to` relative to `from`'s directory, for an import
+	// The import path of `to`, relative to `from`'s directory.
 	public static function rel(from:String, to:String):String {
 		var a = Path.directory(from).split("/").filter(s -> s != ""), b = to.split("/");
 		var i = 0;
@@ -136,7 +128,7 @@ class ModuleWriter extends Generator {
 
 	static inline final INCLUDE = "_hx_include.js";
 
-	// the names code declares at its top level (a line's start: `var x = …`, `function f() {…}`, `class C {}`)
+	// A rough scan: only declarations at the start of a line count.
 	static function topLevelNames(code:String, names:Array<String>):Array<String> {
 		var re = ~/^(?:var|let|const|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
 		var pos = 0;
@@ -148,15 +140,14 @@ class ModuleWriter extends Generator {
 		return names;
 	}
 
-	// what the included files declare at their top level
 	public function includeGlobals():Array<String> {
 		var names = [];
 		for (f in this.com.includeFiles) topLevelNames(sys.io.File.getContent(f.file), names);
 		return names;
 	}
 
-	// the names untyped code of an extern's `__init__` declares at its top level (`var x = …`, `function f() {…}`), which
-	// a module keeps to itself: Genjs's script makes them global
+	// Top-level declarations in a script are global, but in a module they are local. Untyped `__init__` code may rely on
+	// them being global, so we copy them to `globalThis`.
 	public function rawGlobals(init:Array<St>):Array<String> {
 		var names = [];
 		for (s in init) {
@@ -173,13 +164,11 @@ class ModuleWriter extends Generator {
 		return names;
 	}
 
-	// `globalThis.x = x` for those names
 	override function globalized(init:Array<St>):Array<St> {
 		return [for (n in rawGlobals(init)) st(SRaw((typed ? "(globalThis as any)." : "globalThis.") + n + " = " + n + ";"))];
 	}
 
-	// a file's imports: the runtime, then what it needs of the files it imports (in their order, all of them: the
-	// order they run in), the @:jsRequire modules
+	// Every dependency is imported, even with nothing to name, because import order is run order.
 	function imports(f:OutFile, path:String):String {
 		var b = new StringBuf();
 		function as(s:Sym, n:String) return s.name == n ? n : n + " as " + s.name;
@@ -188,7 +177,7 @@ class ModuleWriter extends Generator {
 		if (rtNames.length > 0)
 			b.add("import " + (rtFiles.exists(f.id) ? "" : "type ") + "{ " + rtNames.join(", ") + " } from " + Printer.quote(rel(path, RUNTIME)) + ";\n");
 		if (barrelMembers.exists(f.id)) {
-			// (a cycle's file: its files' bindings that others import, in the order they run)
+			// A barrel re-exports its members in run order.
 			for (d in f.deps) {
 				var syms = new Map<String, Bool>();
 				for (o in this.files) for (s => from in o.needs) if (from == d && o.id != d) syms.set(s.name, true);
@@ -202,12 +191,11 @@ class ModuleWriter extends Generator {
 		for (d in f.deps) {
 			var syms = [for (s => from in f.needs) if (from == d || (barrelMembers.exists(d) && barrelOf.get(from) == d)) s];
 			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
-			// (as another of its names where the file has that one: aliases)
 			var names = [for (s in syms) f.alias.exists(s) ? s.name + " as " + f.alias.get(s) : s.name];
 			var target = Printer.quote(rel(path, this.files[d].path));
 			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
 		}
-		// (TypeScript: the types it names only, which nothing runs)
+		// TypeScript: files used only for types get `import type`, which does not run them.
 		var typeFiles = [];
 		for (s => from in f.names.needs) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
 		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
@@ -216,9 +204,8 @@ class ModuleWriter extends Generator {
 			names.sort(Reflect.compare);
 			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, this.files[d].path)) + ";\n");
 		}
-		// (an ES module's exports: its default export, `"default"`; a named one, `"A"`, and its properties, `"A.B"`; all of
-		// them, wholeModule. A CommonJS module's `module.exports` is its default export. A module of a relative path: the
-		// output's, as from the output's main file (Genjs's one file). TypeScript: one it names as a type only, `import type`)
+		// @:jsRequire modules. A CommonJS module's `module.exports` is its default export. Relative paths are relative
+		// to the main output file, as in Genjs's single file.
 		for (r in requires) {
 			var type = if (f.needs.exists(r.sym)) "" else if (f.names.needs.exists(r.sym)) "type " else continue;
 			var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
@@ -235,32 +222,26 @@ class ModuleWriter extends Generator {
 		return b.toString();
 	}
 
-	// ------------------------------------------------------------------ what the files' declarations are, by the layout
+	// ------------------------------------------------------------------ layout hooks
 
-	// a printer of file f's code (`names`: what a part of it names, TsWriter): a split's call loads the modules its code needs
+	// A split's call site loads the modules its code needs.
 	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) p.splitImport = id -> splitImports.splitImport(f.id, id);
 
-	// (an item's declaration, as written in its file: `pieces`, its class, object or enum)
 	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
 
-	// a class's declaration as its file has it
 	override function writtenClass(item:Item, cls:ClassDecl):ClassDecl return cls;
 
-	// (a module's fields, before their declarations: what else the file has of them, `deferredStatics`)
 	override function beforeModuleFields(item:Item, c:TClass, deferredStatics:Array<St>) {}
 
-	// ------------------------------------------------------------------ what TypeScript's output adds (TsWriter): nothing here
+	// ------------------------------------------------------------------ TsWriter overrides these
 
-	// what file f imports of the runtime beside `$hx`
 	function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {}
 
-	// the runtime's module
 	function runtimeModule(source:String):String return "export " + source;
 
-	// (after the files: what else is beside them)
 	function writeExterns(dir:String) {}
 
-	// a static its module cannot initialize as it runs: initialized when first read, its value in a #private field
+	// A static that cannot be initialized when its module runs. It is initialized on first access instead:
 	//   static #x; static #x_ready = false;
 	//   static get x() { if (!C.#x_ready) { C.#x_ready = true; C.#x = <value>; } return C.#x; }
 	//   static set x(v) { C.#x_ready = true; C.#x = v; }
@@ -299,8 +280,8 @@ class ModuleWriter extends Generator {
 
 	// ------------------------------------------------------------------ abstracts
 
-	// (an abstract of no implementation, its functions inline: its module's type still, TypeScript's; an enum abstract's
-	// values' object, of its type's name)
+	// An abstract without an implementation class still needs a type for TypeScript, and an enum abstract needs its
+	// values object.
 	override function noImpl(t:ModuleType, a:TAbstract) {
 		var values = Casts.enumValues(a) != null;
 		if (typed || values) {
@@ -313,11 +294,11 @@ class ModuleWriter extends Generator {
 
 	// ------------------------------------------------------------------ names
 
-	// the names every file has (reserved words, globals, untyped code's words, the runtime's)
+	// Names taken in every file: reserved words, globals, words in untyped code, the runtime's names.
 	var nameBase:Null<Map<String, Bool>> = null;
 
-	// each file's declarations named apart from what it has, its locals; another's imported by its name, as another of its
-	// names where the file has that one (imports). `named`: the items named already (by Genjs's names untyped code has)
+	// Each declaration only has to avoid the names in its own file. `named` holds items Genjs already named because
+	// untyped code uses them.
 	function layoutNames(taken:Map<String, Bool>, named:Map<Int, Bool>, pick:(Sym, String, Map<String, Bool>) -> Void) {
 		nameBase = [for (k => v in taken) k => v];
 		var fileTaken = [for (f in this.files) [for (k => v in taken) k => v]];
@@ -334,8 +315,8 @@ class ModuleWriter extends Generator {
 		}
 	}
 
-	// the names a file has for the bindings it imports where its own are theirs (`import { A as A$1 }`), and the names it
-	// has, which a type it imports only (TypeScript, found as it prints) may not be: aliases
+	// Renames imports that clash with a file's own names (`import { A as A$1 }`). Also records each file's taken names,
+	// which type-only imports found later while printing must avoid.
 	function aliases() {
 		if (nameBase == null) return;
 		var exported = new Map<String, Int>();
@@ -357,7 +338,7 @@ class ModuleWriter extends Generator {
 				if (owner != null && owner.file == f.id) used.set(s.name, true);
 			}
 			var imported = [for (s => from in f.needs) if (from >= 0 && from != f.id) s];
-			// (and those a split's code takes of the modules it loads, which the file's code names: a split has no file)
+			// Splits have no file of their own, so their code lands in this file and its imports must not clash either.
 			var seen = [for (s in imported) s => true];
 			for (g in this.files) if (g.path == null && g.id != f.id) for (s => from in g.needs) if (from > 0 && from != f.id && !seen.exists(s)) {
 				seen.set(s, true);
@@ -365,7 +346,7 @@ class ModuleWriter extends Generator {
 			}
 			imported.sort((a, b) -> Reflect.compare(a.name, b.name));
 			for (s in imported) {
-				// (its own name where untyped code has it: the binding the code names, Genjs's name for it)
+				// Keep the original name if untyped code uses it.
 				var n = s.name, i = 1;
 				while (used.exists(n) && !(n == s.name && rawWords.exists(n) && !localsOf(f.id).exists(n) && !ownNames.exists(n)))
 					n = s.name + "$" + (i++);
@@ -376,13 +357,12 @@ class ModuleWriter extends Generator {
 		}
 	}
 
-	// how often a name is a binding's the files export: a type imported only, of a name another has, is named by its
-	// module (`import("./a/B.ts").B`)
+	// How many files export each name. A type-only import whose name is exported more than once is written as
+	// `import("./a/B.ts").B`.
 	public var exportCount:Null<Map<String, Int>> = null;
 
 	// ------------------------------------------------------------------ the output
 
-	// a module per Haxe module, the runtime, the entry (com.file)
 	function writeFiles() {
 		var dir = Path.directory(this.com.file);
 		if (dir != "") sys.FileSystem.createDirectory(dir);
@@ -392,7 +372,7 @@ class ModuleWriter extends Generator {
 		writeOutput(dir, printAll(docs));
 	}
 
-	// each file's code, assembled as the file being lowered (its names not settled yet: aliases)
+	// Runs before `aliases`, so names are not settled yet.
 	function assemble():Array<Array<St>> {
 		splitImports.nameSplitKeys();
 		var docs = [for (f in this.files) {
@@ -403,16 +383,14 @@ class ModuleWriter extends Generator {
 		return docs;
 	}
 
-	// what the runtime's functions take of the build (Runtime.source's values): none
 	function runtimeValues():Map<String, String> return new Map();
 
-	// the files, printed (decls), written: the modules, the runtime, the entry
 	function writeOutput(dir:String, decls:Array<String>) {
 		var files = this.files, rtUsed = rtUsed, byPath = byPath;
-		// (what the printing found the files use (class heads' interfaces): imported too)
+		// Printing can find more dependencies, such as interfaces in class heads.
 		for (f in files) for (s => from in f.needs) if (from >= 0 && from != f.id && !f.deps.contains(from) && hasValue(files[from])) f.deps.push(from);
 		for (f in files) if (!barrelMembers.exists(f.id)) f.deps = barrelDeps(f, f.deps);
-		// (the types the runtime names) (`{js.Boot}`): registered by their modules in `$hx.types`)
+		// Types the runtime refers to (like `{js.Boot}`) are registered by their modules in `$hx.types`.
 		if (rtUsed.exists("load")) {
 			rtUsed.remove("load");
 			rtUsed.set("loadModule", true);
@@ -428,21 +406,20 @@ class ModuleWriter extends Generator {
 			"$hx.types." + item.sym.name;
 		}, rtValues, runtimeField, tight);
 		var hasStringRec = byPath.exists("js.Boot") && byPath.get("js.Boot").cls.clStatics.exists("__string_rec");
-		// (EnumValue's toString, below: js.Boot's __string_rec, registered as the runtime's `{js.Boot}`)
+		// EnumValue's toString uses js.Boot.__string_rec, so js.Boot must be registered too.
 		if (hasStringRec) {
 			var boot = byPath.get("js.Boot");
 			registered.set(boot.index, true);
 			rtFiles.set(boot.file, true);
 			rtUsed.set("types", true);
 		}
-		// (again: with `types`, if registered)
+		// Generate the runtime again, now that `types` may be used.
 		if (hasStringRec) rtValues.set("EnumValue", enumValueClass("$hx.types." + byPath.get("js.Boot").sym.name));
 		rtSource = runtime.source(rtUsed, n -> {
 			var item = byPath.get(n);
 			item == null ? null : "$hx.types." + item.sym.name;
 		}, rtValues, runtimeField, tight);
 		var written = new Map<String, Bool>();
-		// (the modules, in parallel)
 		var head = header();
 		var mods = [for (f in files) if (f.id != 0 && f.path != null && (hasValue(f) || typed)) f];
 		for (f in mods) sys.FileSystem.createDirectory(Path.directory(Path.join([dir, f.path])));
@@ -455,14 +432,12 @@ class ModuleWriter extends Generator {
 			for (item in f.items) if (registered.exists(item.index)) b.add("$hx.types." + item.sym.name + " = " + item.sym.name + ";\n");
 			save(Path.join([dir, f.path]), b.toString(), f.smap);
 		});
-		// (no files of splits: a split's code is where it is called, the modules it needs imported there: splitImport)
-		// (the runtime)
 		var rt = new StringBuf();
 		rt.add(header());
 		rt.add(runtimeModule(rtSource));
 		sys.io.File.saveContent(Path.join([dir, RUNTIME]), rt.toString());
 		writeExterns(dir);
-		// (the entry: the included files first, as they are, a module the entry imports before anything else)
+		// Included files go into one module that the entry imports before anything else.
 		var entry = Path.withoutDirectory(this.com.file);
 		var b = new StringBuf();
 		b.add(header());
@@ -473,7 +448,7 @@ class ModuleWriter extends Generator {
 				code.add(s);
 				if (!StringTools.endsWith(s, "\n")) code.add("\n");
 			}
-			// (what they declare at their top level, which a module keeps to itself: global, as in Genjs's script)
+			// Make their top-level names global, as they would be in a script.
 			for (n in includeGlobals()) code.add("globalThis." + n + " = " + n + ";\n");
 			sys.io.File.saveContent(Path.join([dir, INCLUDE]), code.toString());
 			b.add("import " + Printer.quote("./" + INCLUDE) + ";\n");

@@ -5,17 +5,15 @@ import core.Ast;
 import core.TFunctions.*;
 import generators.Gctx;
 
-// Before Genjs's constructor rewrite (filters.ES6Ctors: `this` before `super()` makes a class and its ancestors
-// construct through `_hx_constructor`, which TypeScript cannot type): what a constructor does before `super(...)`
-// from its first statement with `this` on (its field initializers, which Haxe puts first, and what follows them)
-// moves after it, in its order, where that cannot be told apart:
-//   - those statements use `this` only for the class's own variables (not an ancestor's, nor in a closure, nor
-//     passing it on): nothing before `super()` sees the object
-//   - `super`'s arguments have no effects and use none of the locals those statements declare or assign
-//   - the ancestors' constructors (field initializers included) only assign their fields values without
-//     effects or `this`, and call `super` with such arguments: they cannot see the moved fields, nor run code
-//     the moved statements could; an extern's constructor (the root) is trusted to do as little, as JavaScript's
-//     class fields have it (initialized after `super()`)
+// Runs before Genjs's constructor rewrite (filters.ES6Ctors). When a constructor uses `this` before `super()`, that
+// rewrite makes the class and its ancestors construct through `_hx_constructor`, which TypeScript cannot type.
+// So this pass moves those statements (field initializers come first) to just after `super(...)`, in order, when
+// nobody can tell the difference:
+//   - they use `this` only for the class's own variables, never in a closure, never passing it on
+//   - `super`'s arguments have no effects and read no local the moved statements declare or assign
+//   - the ancestor constructors only assign effect-free values to fields and call `super` with such arguments.
+//     An extern root constructor is trusted to do the same, since JavaScript class fields are also initialized
+//     after `super()`.
 class SuperFirst {
 	public static function run(com:Gctx) {
 		for (t in com.types) switch t {
@@ -41,8 +39,6 @@ class SuperFirst {
 			break;
 		}
 		if (k <= 0) return;
-		// (from the first statement with `this` on, in their order; none of them with `this` but for c's own
-		// variables, the arguments without a local they declare or assign)
 		var first = 0;
 		while (first < k && !usesThis(el[first])) first++;
 		if (first == k) return;
@@ -66,15 +62,15 @@ class SuperFirst {
 
 	static function isSuperCall(e:TExpr):Bool return e.eexpr.match(TCall({eexpr: TConst(TSuper)}, _));
 
-	// f a variable of c's own (an ancestor's could be one its constructor assigns; a property's accessors are
-	// calls in the typed tree: this is its storage)
+	// Not an ancestor's variable: its constructor could assign it. Property accessors are calls in the typed
+	// tree, so a Var here is storage.
 	static function own(c:TClass, f:TClassField):Bool {
 		if (!f.cfKind.match(Var(_))) return false;
 		for (x in c.clFields) if (x.cfName == f.cfName) return true;
 		return false;
 	}
 
-	// whether a constructor (of an ancestor, and theirs) cannot see a subclass's fields nor have effects
+	// true if c's constructor and its ancestors' cannot see subclass fields or have effects
 	static final inertCache = new Map<TClass, Bool>();
 
 	static function inert(c:TClass):Bool {
@@ -107,7 +103,7 @@ class SuperFirst {
 		return ok;
 	}
 
-	// whether e uses `this` only to read c's own variables (not in a closure, which could run later)
+	// `this` inside a closure is rejected, since the closure could run later
 	static function readsOwn(c:TClass, e:TExpr):Bool {
 		var ok = true;
 		function loop(e:TExpr, inFunction:Bool) {
@@ -126,7 +122,6 @@ class SuperFirst {
 		return ok;
 	}
 
-	// the locals e declares or assigns (ids), and those it reads
 	static function writes(e:TExpr):Map<Int, Bool> {
 		var out = new Map<Int, Bool>();
 		function loop(e:TExpr) {
@@ -173,7 +168,7 @@ class SuperFirst {
 		return found;
 	}
 
-	// no effects: values, locals (declared, assigned), closures (made, not called), plain field reads
+	// conservative: false for anything that might have effects
 	static function pure(e:TExpr):Bool {
 		return switch e.eexpr {
 			case TConst(_) | TLocal(_) | TTypeExpr(_) | TFunction(_) | TIdent(_): true;

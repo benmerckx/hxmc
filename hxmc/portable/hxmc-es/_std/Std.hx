@@ -69,7 +69,6 @@ import js.Syntax;
 		return x <= 0 ? 0 : Math.floor(Math.random() * x);
 	}
 
-	// (the native classes by name, where the program resolves classes by name)
 	static function __init__():Void untyped {
 		__feature__("Type.resolveClass", {
 			js.Hx.classes["String"] = String;

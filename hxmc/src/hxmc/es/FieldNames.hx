@@ -9,54 +9,40 @@ import core.Texpr;
 import generators.Gctx;
 import hxmc.es.Es.Ns;
 
-// -D js.minify.fields: short names for the program's fields, classes' and structures' alike, but for the names
-// something outside the program reads (a name, not a field: a name kept is kept everywhere, so whatever unifies with
-// what, the names agree).
-//
-// Kept, as the code shows them: the externs' fields (those of an extern ancestor too), a field read off `Dynamic`, the
-// structure an unchecked cast makes (`(cast x).name`), a constant name given to reflection, the words of untyped code,
-// of the runtime and of the included files, rtti's metadata, `@:native` names, an `@:expose`d class's public API, and
-// the names JavaScript itself reads (`toString`, `then`, ...).
-//
-// Shared (its fields' names kept, those of its fields' types too): a type marked `@:shared`, what the program gives an
-// extern (an argument, a value of an extern's field: the outside reads it), the structures of the externs' signatures,
-// and what goes through std's reflection by name (haxe.Json, Reflect, Type's fields, haxe.Serializer). Nothing else is:
-// a value of a type that goes into `Dynamic` and is read by name otherwise needs `@:shared`.
+// -D js.minify.fields: short names for fields, of classes and structures alike. A name is either renamed everywhere
+// or kept everywhere, so names agree whatever unifies with what. What is kept, and which types are shared (their
+// field names kept), is described in docs/js.md, "Fields' names".
 class FieldNames implements FieldSink {
 	static final KEEP = [
-		// (what JavaScript reads by name)
 		"constructor", "prototype", "toString", "valueOf", "toJSON", "then", "length", "name"
 	];
 
 	static final SHARED = core.MetaList.StrictMeta.Custom(":shared");
 
-	// what reads a value's fields all the way down (its fields' values' fields), not its own keys only
+	// reflection that reads nested values too, not just a value's own keys
 	static final DEEP = [
 		"haxe.Json.stringify" => true, "haxe.format.JsonPrinter.print" => true, "JSON.stringify" => true, "haxe.Serializer.run" => true,
 		"haxe.Serializer.serialize" => true, "haxe.Template.execute" => true
 	];
 
-	// reflection by name, std's (haxe.Json, an extern on JavaScript) and JavaScript's: the arguments whose types it
-	// reads the fields of (a class's: of its instances), its own keys (but DEEP's)
+	// Reflection by name, Haxe's and JavaScript's: for each function, the arguments whose fields it reads. For a class,
+	// that means its instances' fields. Only own keys, except for DEEP.
 	public static final READS:Map<String, Array<Int>> = [
 		"haxe.Json.stringify" => [0], "haxe.format.JsonPrinter.print" => [0], "Reflect.fields" => [0], "Reflect.field" => [0],
 		"Reflect.setField" => [0, 2], "Reflect.getProperty" => [0], "Reflect.setProperty" => [0, 2], "Reflect.hasField" => [0],
 		"Reflect.deleteField" => [0], "Reflect.copy" => [0], "Type.getInstanceFields" => [0], "Type.getClassFields" => [0],
 		"haxe.Serializer.run" => [0], "haxe.Serializer.serialize" => [0], "haxe.Template.execute" => [0, 1],
-		// (JavaScript's, by the native path an std extern has: haxe.Json is `JSON`)
+		// JavaScript's, by native path (haxe.Json is an extern of `JSON`)
 		"JSON.stringify" => [0], "Object.keys" => [0], "Object.values" => [0], "Object.entries" => [0], "Object.assign" => [0, 1],
 		"Object.getOwnPropertyNames" => [0], "Object.fromEntries" => [0],
 		"js.lib.Object.keys" => [0], "js.lib.Object.values" => [0], "js.lib.Object.entries" => [0], "js.lib.Object.assign" => [0, 1],
 		"js.lib.Object.getOwnPropertyNames" => [0], "js.lib.Object.fromEntries" => [0]
 	];
 
-	// the short name of each renamed field name
 	public final rename = new StringMap<String>();
-	// (-D js.minify.fields_report) what kept a name, by name
 	public final kept = new StringMap<String>();
 
 	final com:Gctx;
-	// (-D js.minify.fields=debug: `name_`, readable)
 	final debug:Bool;
 	final uses = new StringMap<Int>();
 	final kids = new Map<TClass, Array<TClass>>();
@@ -66,19 +52,19 @@ class FieldNames implements FieldSink {
 	final sharedAbstracts = new Map<TAbstract, Int>();
 	final sharedDefs = new Map<TDef, Int>();
 	var why = "";
-	// the type parameters (their classes) whose values the outside reads; generic calls, instances (finish)
+	// type parameters whose values reach the outside; finish follows them through generic calls and instances
 	final escaping = new Map<TClass, Int>();
 	var escapes = 0;
-	// (those whose values reflection reads the own keys of)
+	// the same, for reflection that reads own keys only
 	final escapingOwn = new Map<TClass, Int>();
 	final calls:Array<{f:TClassField, args:Array<T>, ret:T}> = [];
 	final instanceTypes:Array<T> = [];
-	// the string constants (a name passed around as one: kept, -D js.minify.fields=strings)
+	// String constants. Those that are valid identifiers are kept, since reflection may use them as field names.
 	final strings = new StringMap<Bool>();
-	// (the report: which reflection fires, where)
+	// reflection call sites, for the report
 	final hits = new StringMap<Bool>();
 
-	// (runtime: the runtime's source, js.Hx)
+	// runtime: the source of js.Hx
 	public function new(com:Gctx, runtime:String, debug:Bool) {
 		this.debug = debug;
 		this.com = com;
@@ -102,7 +88,7 @@ class FieldNames implements FieldSink {
 				for (f in c.clStatics) shareData(f.cfType);
 				if (c.clConstructor != null) shareData(c.clConstructor.cfType);
 			case TClassDecl(c):
-				// (what an extern ancestor has: its code reads it)
+				// an extern ancestor's code reads these fields
 				var up = c.clSuper;
 				while (up != null) {
 					if (hasClassFlag(up.cls, CExtern)) {
@@ -149,11 +135,10 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// after the lowering (Lower.prepare: visit): the short names, the most used the shortest
+	// Called after lowering. Gives short names, the most used getting the shortest.
 	public function finish() {
-		// (a name passed around as a string, to reflection somewhere: kept)
 		for (k in strings.keys()) if (hxmc.es.Es.validIdent(k)) keep(k, "a string constant");
-		// (what the generic code lets out: what its calls and instances give it, until no more does)
+		// repeat until generic code lets nothing new escape
 		why = "given to generic code that lets it out";
 		var n = -1;
 		while (escapes != n) {
@@ -161,7 +146,7 @@ class FieldNames implements FieldSink {
 			for (c in calls) callOf(c);
 			for (t in instanceTypes) instancesOf(t);
 		}
-		// (a namespace's names that are not its own: the global namespace's)
+		// split each namespace's names into its own and the global ones
 		var locals = [for (_ in nsUses) new Array<String>()];
 		for (ns in 0...nsUses.length) for (k => c in nsUses[ns]) if (local(ns, k)) locals[ns].push(k) else uses.set(k, (uses.exists(k) ? uses.get(k) : 0) + c);
 		var names = [for (k in uses.keys()) if (!kept.exists(k) && hxmc.es.Es.validIdent(k)) k];
@@ -175,7 +160,6 @@ class FieldNames implements FieldSink {
 			for (k in l) {
 				var s;
 				if (debug) {
-					// (a namespace's: `name_<ns>`)
 					s = k + "_" + (ns < 0 ? "" : Std.string(ns));
 					while (kept.exists(s) || uses.exists(s)) s += "_";
 				} else do s = Bundler.shortName(i++) while (kept.exists(s) || hxmc.es.Es.RESERVED.exists(s) || avoid(s));
@@ -183,7 +167,8 @@ class FieldNames implements FieldSink {
 			}
 		}
 		assign(names, rename, _ -> false);
-		// (each namespace: from `a` again, but for what its global names are, what an ES function object has)
+		// Each namespace starts again from `a`. It avoids the short names of its global names and, for statics, the
+		// properties of a function object.
 		for (ns in 0...nsUses.length) if (locals[ns].length > 0) {
 			var taken = new StringMap<Bool>();
 			for (k in nsUses[ns].keys()) switch rename.get(k) {
@@ -231,7 +216,6 @@ class FieldNames implements FieldSink {
 		for (o in f.cfOverloads) keep(o.cfName, why);
 	}
 
-	// the identifiers in code (untyped code, the runtime's, included files), as words
 	static function identifiers(js:String, into:StringMap<Bool>) {
 		inline function isStart(c:Int) return (c >= "a".code && c <= "z".code) || (c >= "A".code && c <= "Z".code) || c == "_".code || c == "$".code;
 		inline function isDigit(c:Int) return c >= "0".code && c <= "9".code;
@@ -254,7 +238,7 @@ class FieldNames implements FieldSink {
 		for (k in w.keys()) keep(k, reason);
 	}
 
-	// rtti's `__meta__` (Generator: Texpr.buildMetadata): its names, those of the fields it describes, read by name
+	// rtti's `__meta__` (Texpr.buildMetadata) is read by name at runtime
 	function meta(t:ModuleType) {
 		function keys(e:TExpr) {
 			switch e.eexpr {
@@ -271,17 +255,15 @@ class FieldNames implements FieldSink {
 
 	// ---- namespaces
 	//
-	// A class's instances' fields are named in its family's (its ancestors', descendants', interfaces', implementations':
-	// dynamic dispatch stays within one), its statics in another of the family (an ES class inherits its ancestors'
-	// statics): short names start again in each (`Shrink`'s). But a name a field of the family is unified with a
-	// structure under (CfStructurallyUsed, the typer's: it may be read structurally), and any kept, is the global namespace's,
-	// as are structures' fields. A family's names avoid the global short names of its own global ones.
+	// Dynamic dispatch stays within a class family (ancestors, descendants, interfaces, implementations). So a family's
+	// instance fields get a namespace of their own, and its statics another, since an ES class inherits its parent's
+	// statics. Short names start again in each. A name stays global if it is kept, or if a field of the family is unified
+	// with a structure under it (CfStructurallyUsed). Structure fields are always global.
 
 	final familyOf = new Map<TClass, TClass>();
 	final instanceNsOf = new Map<TClass, Int>();
 	final staticNsOf = new Map<TClass, Int>();
 	final byPath = new StringMap<TClass>();
-	// per namespace: its names' uses, its classes, statics' or not, its short names
 	final nsUses:Array<StringMap<Int>> = [];
 	final nsClasses:Array<Array<TClass>> = [];
 	final nsStatic:Array<Bool> = [];
@@ -328,12 +310,10 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// an enum's constructors' namespace (its object's keys), its values' parameters' (their fields): only theirs, but
-	// for what is kept (a string constant naming one); -1: an extern's
+	// An enum has two namespaces: its constructors (the enum object's keys), then their parameters. -1 for an extern.
 	final enumNsOf = new Map<TEnum, Int>();
 	final nsEnum:Array<Bool> = [];
-	// whether the program reads an enum's constructors' names (`js.Hx.constructs`: Std.string, Type.enumConstructor),
-	// which Generator gives `declareEnum` apart then
+	// whether the program reads constructor names through `js.Hx.constructs`; Generator then emits them separately
 	public var constructsRead(default, null) = false;
 
 	function newNs(st:Bool, en:Bool):Int {
@@ -360,7 +340,7 @@ class FieldNames implements FieldSink {
 		return n < 0 ? -1 : n + 1;
 	}
 
-	// (a constructor's enum: by the constructor, not by the type of what a parameter is read off)
+	// by constructor, not by the type of the value a parameter is read from
 	final enumOfCtor = new Map<TEnumField, TEnum>();
 
 	public function ctorParamNs(ef:TEnumField):Int {
@@ -383,8 +363,7 @@ class FieldNames implements FieldSink {
 		return c == null ? -1 : staticNs(c);
 	}
 
-	// a namespace's index (-1: the global one), allocating none (the printers', in parallel: the lowerings' namespaces
-	// are those visit found)
+	// Like the other *Ns functions, but never allocates, so the printers can call it in parallel. -1 is global.
 	public function nsIndex(ns:hxmc.es.Es.Ns):Int return switch ns {
 		case NGlobal: -1;
 		case NInstance(c): instanceNs(c);
@@ -402,7 +381,7 @@ class FieldNames implements FieldSink {
 
 	static inline function paramNsOf(n:Int):Int return n < 0 ? -1 : n + 1;
 
-	// a field's name as printed in namespace ns (-1: the global one)
+	// a field's printed name in namespace ns (-1: global)
 	public function lookup(name:String, ns:Int):String {
 		if (ns >= 0) {
 			var s = nsRename[ns].get(name);
@@ -412,7 +391,6 @@ class FieldNames implements FieldSink {
 		return s == null ? name : s;
 	}
 
-	// (the report: whether the program has a field of that name)
 	function used(k:String):Bool {
 		if (uses.exists(k)) return true;
 		for (m in nsUses) if (m.exists(k)) return true;
@@ -426,15 +404,14 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// whether name is one of namespace ns's own: no field of it is unified with a structure, nor is it kept
+	// whether name belongs to namespace ns alone: it is not kept, and no field with it is unified with a structure
 	function local(ns:Int, name:String):Bool {
 		if (nsEnum[ns]) return !kept.exists(name) && hxmc.es.Es.validIdent(name);
-		// (read as a structure's anywhere, `(untyped x).name` too, which the typer does not unify: maybe a class's)
+		// the typer does not unify `(untyped x).name`, so any structure-style read makes the name global
 		if (accessed.exists(name)) return false;
 		if (kept.exists(name) || !hxmc.es.Es.validIdent(name)) return false;
 		var g = nsGlobal[ns];
 		if (g == null) {
-			// (its names unified with structures, an extern's: once per namespace)
 			nsGlobal[ns] = g = new StringMap();
 			for (c in nsClasses[ns]) for (f in (nsStatic[ns] ? c.clStatics : c.clFields))
 				if (hasClassFlag(c, CExtern) || hasClassFieldFlag(f, CfStructurallyUsed)) g.set(f.cfName, true);
@@ -443,20 +420,19 @@ class FieldNames implements FieldSink {
 	}
 
 	final nsGlobal:Array<Null<StringMap<Bool>>> = [];
-	// the names the code reads as a structure's field (FAnon, a closure of one)
+	// names the code reads as structure fields (FAnon, or a closure of one)
 	final accessed = new StringMap<Bool>();
 
-	// (what an ES function object has: a class's statics are on one)
+	// properties of an ES function object; a class's statics live on one
 	static final FUNCTION = ["name" => true, "length" => true, "prototype" => true, "caller" => true, "arguments" => true, "call" => true,
 		"apply" => true, "bind" => true];
 
 	// ---- shared types
 
-	// full (reflection, @:shared): a class's instances too; else (the outside: externs, raw code, @:expose) the data
-	// alone (structures, enums, what type parameters take), a class's instance being what the outside only calls the
-	// methods of that its externs declare (kept)
+	// full: reflection or @:shared, which also read class instances. Otherwise the reader is the outside (externs, raw
+	// code, @:expose), which reads only data. It only calls the instance methods its externs declare, and those are kept.
 	var full = true;
-	// (sharing a type's own fields, whose type parameters its arguments bind)
+	// above 0 while sharing a type's own fields, whose type parameters are bound by its (also shared) arguments
 	var bound = 0;
 
 	inline function level():Int return full ? 2 : 1;
@@ -475,7 +451,7 @@ class FieldNames implements FieldSink {
 		full = old;
 	}
 
-	// (memoized by the level: data, then full, shares again)
+	// memoized per level, so a type shared as data is shared again when needed in full
 	inline function first<K:{}>(m:Map<K, Int>, k:K):Bool {
 		var l = m.get(k);
 		return if (l != null && l >= level()) false else {
@@ -491,12 +467,12 @@ class FieldNames implements FieldSink {
 			share(lazyType(l));
 		case TType(d, ps):
 			for (p in ps) share(p);
-			// (a typedef of itself, `typedef F = Int -> F`: once)
+			// only once, for recursive typedefs like `typedef F = Int -> F`
 			if (first(sharedDefs, d)) share(follow(t));
 		case TInst(c, ps):
 			for (p in ps) share(p);
-			// (a type parameter: what the calls and instances of its generic code give it, finish; not one a shared type's
-			// own fields mention, which its arguments, shared too, bind)
+			// A type parameter escapes; finish shares what generic calls and instances give it. Not inside a shared type's own
+			// fields, where its arguments bind it.
 			if (c.clKind.match(KTypeParameter(_))) {
 				if (bound == 0) {
 					var l = escaping.get(c);
@@ -509,7 +485,7 @@ class FieldNames implements FieldSink {
 		case TAnon(a):
 			if (first(sharedAnons, a)) {
 				switch a.aStatus {
-					// (a class as a value: its statics, and its instances' fields, reflection may read)
+					// a class used as a value: reflection may read its statics and instance fields
 					case ClassStatics(c) if (full): shareClass(c);
 					case _:
 				}
@@ -536,7 +512,7 @@ class FieldNames implements FieldSink {
 			}
 	}
 
-	// a value of class (or interface) c: of it or of a subclass, an implementation, with what they inherit
+	// a value of class or interface c may be an instance of any subclass or implementation
 	function shareClass(c:TClass) {
 		if (sharedClasses.exists(c)) return;
 		sharedClasses.set(c, true);
@@ -550,7 +526,6 @@ class FieldNames implements FieldSink {
 		if (l != null) for (k in l) shareClass(k);
 	}
 
-	// (the interfaces c implements: their fields are c's)
 	function shareFields(c:TClass) {
 		if (hasClassFlag(c, CExtern)) return;
 		for (f in c.clFields) {
@@ -564,7 +539,7 @@ class FieldNames implements FieldSink {
 		for (f in c.clStatics) keep(f.cfName, why);
 	}
 
-	// an @:expose'd class: its public API, and what crosses it
+	// an @:expose'd class: its public API and the types crossing it
 	function shareExposed(c:TClass) {
 		for (l in [c.clFields, c.clStatics]) for (f in l) if (hasClassFieldFlag(f, CfPublic)) {
 			keep(f.cfName, why);
@@ -577,13 +552,12 @@ class FieldNames implements FieldSink {
 
 	// ---- the code
 	//
-	// What the code tells (scan) is what FieldNames notes (FieldSink): at once (visit), or noted apart, as the lowerings
-	// read their code in parallel, then taken in the program's order (FieldLog). Scanning changes nothing it shares.
+	// scan reports what it finds to a FieldSink: FieldNames itself (visit), or a FieldLog when lowerings run in
+	// parallel. Logs are replayed in program order. scan changes nothing shared.
 
-	// an expression of the code lowered (Lower.prepare, each once)
+	// called by Lower.prepare, once per expression
 	public function visit(e:TExpr, ret:Null<T>) scan(e, ret, this, dynAbstract);
 
-	// (dyn: isDyn's memo, the scanner's own)
 	public static function scan(e:TExpr, ret:Null<T>, s:FieldSink, dyn:Map<TAbstract, Int>) {
 		if (e.eexpr.match(TField(_, FStatic({clPath: {pack: [], name: "$hx"} | {pack: ["js"], name: "Hx"}}, {cfName: "constructs"})))) s.onConstructs();
 		remember(e, s);
@@ -591,14 +565,13 @@ class FieldNames implements FieldSink {
 		switch e.eexpr {
 			case TCall(callee, el):
 				switch callee.eexpr {
-					// (the outside: raw code's, an extern's)
 					case TField(_, FStatic({clPath: {pack: ["js"], name: "Syntax"}}, {cfName: "code" | "plainCode"})) | TIdent("__js__"):
 						if (el.length > 0) switch el[0].eexpr {
 							case TConst(TString(code)): s.onWords(code, "untyped code");
 							case _:
 						}
 						for (i in 1...el.length) s.onShareValue(el[i], false, "given to untyped code");
-					// (reflection by name, std's and JavaScript's: before the externs, some of it is)
+					// reflection by name; checked before externs, since some of it is extern
 					case TField(_, FStatic(c, f) | FInstance(c, _, f)) if (READS.exists(generators.Genjs.dotPath(c.clPath) + "." + f.cfName)):
 						var k = generators.Genjs.dotPath(c.clPath) + "." + f.cfName;
 						s.onHit(k + " @ " + Std.string(e.epos.pfile).split("/").pop() + (DEEP.exists(k) ? " : " + [for (i in READS.get(k)) if (i < el.length) shortType(Texpr.skip(el[i]).etype)].join(", ") : ""));
@@ -615,19 +588,18 @@ class FieldNames implements FieldSink {
 			case TNew(c, _, el) if (hasClassFlag(c, CExtern)):
 				if (c.clConstructor != null) s.onDeclared(c.clConstructor.cfType, el, "given to an extern") else
 					for (a in el) s.onShareValue(a, false, "given to an extern");
-			// (a value of an extern's field: the outside reads it)
 			case TBinop(OpAssign, {eexpr: TField(_, FInstance(c, _, f) | FStatic(c, f))}, v) if (isExtern(c, f)):
 				s.onShareDeclared(v.etype, f.cfType, "given to an extern");
-			// (a value from the outside, `haxe.Json.parse`'s (inline: `JSON.parse`'s): of the type it is taken as)
+			// a value from outside, like haxe.Json.parse (inlined to `JSON.parse`): share the type it is stored as
 			case TVar(v, init) if (init != null && fromOutside(init) != null):
 				s.onShareDeclared(v.vType, fromOutside(init), "taken from an extern");
 			case TBinop(OpAssign, a, b) if (fromOutside(b) != null):
 				s.onShareDeclared(a.etype, fromOutside(b), "taken from an extern");
-			// (an unchecked cast to a structure, `(cast this).x`: its names are whatever the value has, as they are)
+			// an unchecked cast to a structure, `(cast this).x`: keep its names as they are
 			case TCast(x, null):
 				switch [follow(x.etype), follow(e.etype)] {
 					case [TAnon(a), TAnon(b)] if (a == b):
-					// (a type check, `(literal : Attributes)`, a TCast too: what has the fields it names, our own, as named)
+					// a type check `(literal : Attributes)` is a TCast too; nothing to keep if the value has the fields
 					case [from, TAnon(b)] if (hasFields(from, b)):
 					case [_, TAnon(b)]:
 						for (g in b.aFields) {
@@ -640,7 +612,7 @@ class FieldNames implements FieldSink {
 				for (f in fields) s.onCount(f.key.name);
 			case TField(_, FDynamic(n)):
 				s.onKeep(n, "read off Dynamic");
-			// (an extern's, whether or not the program lists the extern)
+			// even if the extern is not among the program's types
 			case TField(_, FInstance(c, _, f) | FStatic(c, f)) if (isExtern(c, f)):
 				s.onKeep(f.cfName, "an extern's field");
 			case TField(_, FClosure(c, f)) if (c != null && hasClassFlag(c.cls, CExtern)):
@@ -711,7 +683,6 @@ class FieldNames implements FieldSink {
 
 	public function onCount(n:String) count(n);
 
-	// (a namespace made where it is not yet: an enum's)
 	public function onCountIn(ns:Ns, n:String) countIn(switch ns {
 		case NGlobal: -1;
 		case NInstance(c): instanceNs(c);
@@ -726,7 +697,7 @@ class FieldNames implements FieldSink {
 
 	public function onString(s:String) strings.set(s, true);
 
-	// a value the outside reads: of the type it has before any cast (`Dynamic`'s, an inline function's argument's)
+	// a value the outside reads: share its type, and its types before any casts (Dynamic, an inline function's argument)
 	function shareValue(e:TExpr, all:Bool) {
 		var old = full;
 		full = all;
@@ -742,8 +713,8 @@ class FieldNames implements FieldSink {
 		full = old;
 	}
 
-	// a value reflection reads the own keys of (Reflect.fields, Object.keys): their names, not those of their values'
-	// types; of the type it has before any cast too
+	// a value whose own keys reflection reads (Reflect.fields, Object.keys): keep its names, not those of its fields'
+	// types. Also for its types before any casts.
 	function ownValue(e:TExpr) {
 		var x = e;
 		own(x.etype);
@@ -778,7 +749,7 @@ class FieldNames implements FieldSink {
 			if (!ownAnons.exists(a)) {
 				ownAnons.set(a, true);
 				switch a.aStatus {
-					// (a class as a value: its statics, its instances' fields, Type.getInstanceFields')
+					// a class used as a value: Type.getInstanceFields reads its instance fields
 					case ClassStatics(c): ownClass(c);
 					case _:
 				}
@@ -797,7 +768,6 @@ class FieldNames implements FieldSink {
 		case _:
 	}
 
-	// (an instance of c: of it or of a subclass, with what they inherit)
 	function ownClass(c:TClass) {
 		if (ownClasses.exists(c)) return;
 		ownClasses.set(c, true);
@@ -813,7 +783,6 @@ class FieldNames implements FieldSink {
 		if (l != null) for (k in l) ownClass(k);
 	}
 
-	// arguments given to an extern of type t (its declared signature): what of them it may read (shareDeclared)
 	function declared(t:T, el:haxe.ds.Vector<TExpr>) switch follow(t) {
 		case TFun(s) if (s.args.length > 0):
 			for (i in 0...el.length) {
@@ -832,9 +801,8 @@ class FieldNames implements FieldSink {
 			for (a in el) shareValue(a, false);
 	}
 
-	// a value of type `actual` where an extern declares `declared`: the data it may read, but where its declaration is
-	// a type parameter (`resolve(value:T)`, `push(x:T)`: it hands the value on, it cannot know its fields), and of a
-	// structure only the fields it declares
+	// A value of type `actual` where an extern declares `declared`: share what the extern may read. Nothing where it
+	// declares a type parameter (`push(x:T)` only passes the value on), and for a structure only the declared fields.
 	function shareDeclared(actual:T, declared:T, depth = 0) {
 		if (depth > 8) return shareData(actual);
 		var d = unwrapNull(declared);
@@ -847,7 +815,7 @@ class FieldNames implements FieldSink {
 		}
 		switch [unwrapNull(actual), d] {
 			case [TFun(a), TFun(b)]:
-				// (a function it calls: with what it declares it gives, which the function may read)
+				// a callback: the extern calls it with the declared arguments
 				for (i in 0...a.args.length) if (i < b.args.length) shareDeclared(a.args[i].type, b.args[i].type, depth + 1);
 				shareDeclared(a.ret, b.ret, depth + 1);
 			case [TInst(c1, p1), TInst(c2, p2)] if (c1 == c2):
@@ -862,9 +830,8 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// a value out of `Dynamic` into a typed place (an initialized variable, an assignment, a cast, an argument, a
-	// returned value): data
-	// from outside (a service the portal gives, a payload), its type the data's, shared
+	// A value going from `Dynamic` into a typed place (variable, assignment, cast, argument, return) is outside data, like
+	// a service's payload, so its type is shared.
 	static function fromDynamic(e:TExpr, ret:Null<T>, s:FieldSink, dyn:Map<TAbstract, Int>) {
 		inline function takenExpr(x:TExpr, to:T) taken(x, to, s, dyn);
 		switch e.eexpr {
@@ -885,7 +852,7 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// (and of each branch a value comes from: `c ? json.discount : {...}`, a switch's, a block's last)
+	// also each branch the value may come from: `c ? json.discount : {...}`, switch cases, a block's last expression
 	static function taken(x:TExpr, to:T, s:FieldSink, dyn:Map<TAbstract, Int>) {
 		inline function takenExpr(y:TExpr, to:T) taken(y, to, s, dyn);
 		takenType(x.etype, to, s, dyn);
@@ -910,11 +877,11 @@ class FieldNames implements FieldSink {
 	static function takenType(from:T, to:T, s:FieldSink, dyn:Map<TAbstract, Int>) {
 		var df = isDyn(from, dyn), dt = isDyn(to, dyn);
 		if (df && !dt) s.onShareData(to, "taken from Dynamic");
-		// (and into it: a structure read by name there, `interpolate({rank: 7})`; its data, a class's instance not)
+		// and the reverse: a structure given to Dynamic may be read by name, as in `interpolate({rank: 7})`
 		else if (dt && !df) s.onShareData(from, "given to Dynamic");
 	}
 
-	// `Dynamic`, `Any`, an abstract of either (an abstract's: memoized, but where its underlying type is a parameter of it)
+	// isDyn's memo: 0 no, 1 yes, 2 depends on the type parameter the abstract wraps
 	final dynAbstract = new Map<TAbstract, Int>();
 
 	static function isDyn(t:T, dynAbstract:Map<TAbstract, Int>):Bool return switch unwrapNull(t) {
@@ -943,7 +910,7 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// whether a value of type t, of the program's own (a structure, a class but an extern's), has every field b names
+	// whether t, a structure or a non-extern class, has every field b names
 	static function hasFields(t:T, b:TAnon):Bool {
 		return switch t {
 			case TAnon(a):
@@ -979,8 +946,7 @@ class FieldNames implements FieldSink {
 		}
 	}
 
-	// an extern's call's value, a value of an extern's field (but the extern's own types', and plain values)
-	// (its declared type: an extern call's return type, an extern field's, shareDeclared; null: not)
+	// the declared type of a value from outside: an extern call's return type or an extern field's type; null otherwise
 	static function fromOutside(e:TExpr):Null<T> return switch e.eexpr {
 		case TCast(x, _) | TParenthesis(x) | TMeta(_, x): fromOutside(x);
 		case TCall({eexpr: TField(_, FStatic(c, f) | FInstance(c, _, f))}, _) if (isExtern(c, f)): switch follow(f.cfType) {
@@ -1013,8 +979,8 @@ class FieldNames implements FieldSink {
 		case _:
 	}
 
-	// a value of type `actual` where generic code declares `declared`: what it has where the declaration has an
-	// escaping type parameter (`makeState<T>(initial:T):State<T>`: the `T` of a `State<Float>`, Float, not the State)
+	// A value of type `actual` where generic code declares `declared`: share what sits at escaping type parameters. For
+	// `makeState<T>(initial:T):State<T>` given a State<Float>, that is Float, not the State.
 	function atParams(actual:T, declared:T, depth = 0) {
 		if (depth > 8) return;
 		var d = unwrapNull(declared);
@@ -1043,7 +1009,7 @@ class FieldNames implements FieldSink {
 					var g = a.aFields.get(f.cfName);
 					if (g != null) atParams(g.cfType, f.cfType, depth + 1);
 				}
-			// (where the shapes part, `T` in a type that is not the same: all of what mentions it)
+			// the shapes differ: share at the highest level of any escaping parameter `declared` mentions
 			case _:
 				shareAt(actual, mentions(declared, escaping));
 				if (mentions(declared, escapingOwn) > 0) own(actual);
@@ -1060,12 +1026,11 @@ class FieldNames implements FieldSink {
 		case _:
 	}
 
-	// (l: a level, 0: not at all)
+	// l: 2 full, 1 data, 0 nothing
 	function shareAt(t:T, l:Int) {
 		if (l == 2) shareFull(t) else if (l == 1) shareData(t);
 	}
 
-	// the highest level of the escaping type parameters t mentions (0: none)
 	function mentions(t:T, esc:Map<TClass, Int>, depth = 0):Int {
 		if (depth > 8) return 0;
 		inline function any(ps:TParams):Int {
@@ -1107,7 +1072,6 @@ class FieldNames implements FieldSink {
 	static inline function max(a:Int, b:Int):Int return a > b ? a : b;
 }
 
-// what FieldNames notes of the code (FieldNames.scan): FieldNames itself, or a log of it (FieldLog)
 interface FieldSink {
 	function onConstructs():Void;
 	function onInstance(t:T):Void;
@@ -1144,17 +1108,15 @@ private enum Note {
 	OnString(s:String);
 }
 
-// What a field's code tells of the fields' names, read apart (a lowering's, in parallel: Lowering), for FieldNames to
-// take in the program's order (replay)
+// Records what scan finds in one lowering, run in parallel, so FieldNames can replay it in program order.
 class FieldLog implements FieldSink {
 	final notes:Array<Note> = [];
 
 	function new() {}
 
-	// e's (dyn: isDyn's memo, the reader's own)
 	public static function of(e:TExpr, dyn:Map<TAbstract, Int>):FieldLog {
 		var log = new FieldLog();
-		// (ret: the return type of the function e is in)
+		// ret: the return type of the enclosing function
 		function walk(e:TExpr, ret:Null<T>) {
 			FieldNames.scan(e, ret, log, dyn);
 			switch e.eexpr {

@@ -159,11 +159,12 @@ needs).
 tests are `TARGET` skips.
 
 `make jsgen-suites` builds `tests/unit` with hxmc's JavaScript generator
-(`bin/jsgen/haxe`, `hxmc/test/upstream/unit-js.hxml`) as `es`, `es-modules`
-and TypeScript (`ts`: es-modules with a `.ts` output), and runs it under node
+(`bin/jsgen/haxe`, `hxmc/test/upstream/unit-js.hxml`) in three variants:
+`es` (`js.mode=bundled`), `es-modules` (`js.mode=modules`) and `ts` (modules
+with a `.ts` output, which is TypeScript). It runs them under node
 (`JSGEN_TARGETS=` narrows it). The TypeScript output is first checked by `tsc`
 (TypeScript 7.0.2, installed under `bin/test/upstream-suites`, or `TSC=`) with
-`strict` but `strictNullChecks`; an error fails the suite. A `*` in
+`strict` on and `strictNullChecks` off; an error fails the suite. A `*` in
 `skips.txt` means hxmc's own targets; the generator's are named (`es`,
 `es-modules`, `ts`). All three run the whole suite (1620 tests), none skipped.
 `JSGEN_DEFINES=` adds defines (space-separated): `JSGEN_DEFINES="js.minify

@@ -12,18 +12,14 @@ import hxmc.es.Dts;
 
 using StringTools;
 
-// The bundled output (-D js.mode=bundled): the program in one file, and a file per split (js.Bundle.split).
+// The writer for -D js.mode=bundled: one main file plus one file per js.Bundle.split. See docs/js.md.
 //
-// The main file is a classic script as much as a module (`"use strict";` and a block, so nothing is a global): a page
-// may load it either way. A split's file is a module whose default export takes the bindings it uses from the files
-// loaded before it (by name: `$hx.scope`), defines its types, adds those later files use to the scope and returns its
-// initializers; `$hx.load(name)` loads it once (js.Bundle.import, relative to js.Bundle.base or the main file).
-//
-// Minified (-D js.minify), its names are short (shorten), its fields' too with -D js.minify.fields (FieldNames).
+// The main file works both as a classic script and as a module, so its code sits in a block to keep it off
+// the global scope. Split files are modules that read the bindings they need from `$hx.scope` and add the
+// ones later files need.
 class Bundler extends Generator {
 	public final bundled:Bundling;
 
-	// a split's name as a file's: letters, digits, `-` and `_`, the rest `_`
 	public static function fileName(name:String):String {
 		var b = new StringBuf();
 		for (i in 0...name.length) {
@@ -39,11 +35,10 @@ class Bundler extends Generator {
 		super(com, options);
 	}
 
-	// the file a type's declaration goes in: its split's, else main
 	function newPlacement():StaticsPlacement return new BundledPlacement(this);
 
-	// (one scope: the code's locals' names too; the globals the runtime's code names, which a type of that name would
-	// shadow (tsc-haxe's `Symbol`))
+	// Everything shares one scope, so type names must avoid locals and the globals the runtime uses
+	// (tsc-haxe has a type named `Symbol`).
 	static final RUNTIME_GLOBALS = ["Symbol", "Object", "Array", "Function", "Map", "URL"];
 
 	override function reserveNames(taken:Map<String, Bool>) {
@@ -73,7 +68,6 @@ class Bundler extends Generator {
 		return info != null && info.chunk != null ? info.chunk.id : 0;
 	}
 
-	// the bundle's one scope: every declaration named apart from all the others, and from the code's locals
 	function layoutNames(taken:Map<String, Bool>, named:Map<Int, Bool>, pick:(Sym, String, Map<String, Bool>) -> Void) {
 		for (s in typeOnly) pick(s, s.hint + "$", taken);
 		for (item in items) if (!named.exists(item.index)) pick(item.sym, core.Path.flatPath(tPath(item.t)), taken);
@@ -85,7 +79,7 @@ class Bundler extends Generator {
 		if (dir != "") sys.FileSystem.createDirectory(dir);
 		var files = this.files;
 		var written = new Map<String, Bool>();
-		// (-D js.minify: the output minified; =aside: also `<output>.min.js`, its splits `<name>_<hash>.min.js`)
+		// js.minify=aside writes both a plain and a .min.js build.
 		var passes = bundled.minify == Aside ? [false, true] : [bundled.minify == On];
 		timed("fields", prepareFieldNames);
 		for (min in passes) {
@@ -93,7 +87,7 @@ class Bundler extends Generator {
 			if (min) timed("shorten", shorten);
 			tight = min;
 			splitImports.nameSplitKeys();
-			// (each file's types: assembled as the file being lowered, what they use of other files its; printed in parallel)
+			// `current` must be set while assembling so cross-file uses are recorded against the right file.
 			var docs = [];
 			timed("assemble", () -> {
 				docs = [for (f in files) {
@@ -105,15 +99,14 @@ class Bundler extends Generator {
 			newMaps();
 			var decls:Array<String> = [];
 			timed("print", () -> decls = printAll(docs));
-			// (a binding a file takes from another: the file it is in adds it to the scope)
 			var exported = [for (f in files) f.id => new Map<Sym, Bool>()];
 			for (f in files) for (s => from in f.needs) {
-				// (a require: declared at the top of the main file)
+				// Requires live in the main file.
 				var home = from < 0 ? 0 : from;
 				if (home != f.id) exported.get(home).set(s, true);
 			}
 			var bodies = [for (f in files) decls[f.id] + tail(f, exported.get(f.id))];
-			// (the splits first, named by their code's hashes, in parallel: the main file maps their names to their files)
+			// Splits are written first because their file names hash their code and the main file lists them.
 			var splitFiles = [for (f in files) if (isSplit(f)) f];
 			var codes = [for (f in splitFiles) splitFile(f, bodies[f.id])];
 			var saved:Array<Array<String>> = [for (_ in splitFiles) null];
@@ -134,17 +127,16 @@ class Bundler extends Generator {
 		if (splits.hasSplits()) prune(dir, written);
 	}
 
-	// the main file: the included files (at the top), the runtime, the types, the scope the splits take, the main code
 	function mainFile(body:String):String {
 		var out = new StringBuf();
 		out.add(header());
-		// (@:js.import's: `import`s, first, as Genjs has them: the output an ES module)
+		// @:js.import makes the output an ES module, as in Genjs. Imports must come first.
 		for (r in requires) if (r.esm) {
 			var from = " from " + Printer.quote(r.module) + ";\n";
 			out.add(r.whole ? "import * as " + r.sym.name + from : r.path == "default" ? "import " + r.sym.name + from
 				: "import { " + (r.path == r.sym.name ? r.path : r.path + " as " + r.sym.name) + " }" + from);
 		}
-		// (a directive: before the included files, which a classic script would have it after)
+		// The directive must precede the included files, or a classic script would ignore it.
 		out.add("\"use strict\";\n");
 		for (f in this.com.includeFiles) if (f.position == "top") out.add(sys.io.File.getBytes(f.file).toString() + "\n;\n");
 		out.add("{\n");
@@ -159,7 +151,7 @@ class Bundler extends Generator {
 		}
 		var byPath = this.byPath;
 		var hasStringRec = byPath.exists("js.Boot") && byPath.get("js.Boot").cls.clStatics.exists("__string_rec");
-		// (the splits' files by name, where the main file is: in `$hx` as it is declared)
+		// `base` is where split files are loaded from: js.chunk.base, or the main file's own URL.
 		var values = new Map<String, String>();
 		if (splits.hasSplits()) {
 			values.set("files", splitImports.splitTable(f -> f.file));
@@ -180,8 +172,7 @@ class Bundler extends Generator {
 		return out.toString();
 	}
 
-	// a split's file: a module whose default export takes the bindings it uses, defines its types and returns its
-	// initializers
+	// The default export takes `$hx`, defines the split's types and returns its initializers.
 	function splitFile(f:OutFile, body:String):String {
 		var out = new StringBuf();
 		out.add(header());
@@ -201,7 +192,6 @@ class Bundler extends Generator {
 		return out.toString();
 	}
 
-	// the bindings later files take from the file (`exported`), then main's code
 	function tail(file:OutFile, exported:Map<Sym, Bool>):String {
 		var body = printer(file);
 		if (exported.iterator().hasNext()) {
@@ -218,7 +208,7 @@ class Bundler extends Generator {
 
 	var fieldsFinished = false;
 
-	// (-D js.minify.fields, after the lowering: the names, FieldNames.finish)
+	// Runs after lowering, once all field uses are known.
 	function prepareFieldNames() {
 		if (fieldNames == null || fieldsFinished) return;
 		fieldsFinished = true;
@@ -228,10 +218,9 @@ class Bundler extends Generator {
 		if (o.report != null) Sys.println(fieldNames.report(o.report.names));
 	}
 
-	// short names (minified): the types and module-level fields by how often the code uses them, the shortest to the
-	// most used; then each field's locals (a scope: its code and its closures), from the shortest names again but for
-	// those of the types and fields it uses. A name untyped code mentions is kept, and no name is one it mentions or
-	// a global.
+	// Minified names. Top-level names go shortest-first to the most used. Then each scope's locals restart from
+	// the shortest names, skipping the top-level names that scope uses. Names that untyped code mentions are kept
+	// and never reused, and globals are avoided.
 	function shorten() {
 		prepareFieldNames();
 		var avoid = new Map<String, Bool>();
@@ -254,7 +243,7 @@ class Bundler extends Generator {
 			s.name = name;
 			top.set(name, true);
 		}
-		// (scopes that share a local: named as one)
+		// Scopes that share a local are merged and named together.
 		var groups = new Map<Int, {locals:Array<Sym>, uses:Map<Sym, Bool>}>();
 		for (i in 0...scopes.length) {
 			var root = find(i);
@@ -277,7 +266,7 @@ class Bundler extends Generator {
 		}
 	}
 
-	// the field being lowered, what it declares and uses (Generator.replay)
+	// The scope of the field being lowered (see Generator.replay).
 	var scope:Null<{locals:Array<Sym>, uses:Map<Sym, Bool>}> = null;
 	final scopes:Array<{locals:Array<Sym>, uses:Map<Sym, Bool>}> = [];
 	final useCount = new Map<Sym, Int>();
@@ -290,7 +279,6 @@ class Bundler extends Generator {
 		return i;
 	}
 
-	// a binding the code uses
 	override function used(s:Sym) {
 		useCount.set(s, (useCount.exists(s) ? useCount.get(s) : 0) + 1);
 		if (scope != null) scope.uses.set(s, true);

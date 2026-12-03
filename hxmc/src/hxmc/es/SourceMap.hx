@@ -2,18 +2,17 @@ package hxmc.es;
 
 import core.Globals.Pos;
 
-// The source maps (v3) of the printed files (-D js-source-map, --debug): the printer marks where an expression or a
-// statement starts, and a name it prints renamed (minified), with a marker in its text (`mark`), which `finish`
-// takes out of a file's final text, mapping the place it held: the next character that is not a space. A renamed
-// name's mapping names the original (the map's `names`), per place: names minified alike map apart.
+// Source maps (v3) for the printed files. The printer embeds a marker in its text (`mark`) where an expression or
+// statement starts, and before a renamed name. `finish` strips the markers and maps each one to the next non-space
+// character. A renamed name maps to its original in `names`, per place, so names minified alike still map apart.
 class SourceMap {
 	static inline final START = 0xE000;
 	static inline final END = 0xE001;
 
 	final marks:Array<{pos:Pos, name:Null<String>}> = [];
-	// (the files and lines of the positions: syntax.Lexer.findPos, once each)
+	// cache for syntax.Lexer.findPos
 	final lines = new Map<String, {line:Int, col:Int}>();
-	// the maps of parts of the text, printed apart (in parallel): their markers `<child>.<mark>`
+	// maps of text parts printed separately, in parallel; their markers read `<child>.<mark>`
 	final children:Array<SourceMap> = [];
 	final prefix:String;
 
@@ -21,26 +20,24 @@ class SourceMap {
 		this.prefix = prefix;
 	}
 
-	// the map of a part of the text, printed apart (made before the parts are printed)
+	// must be made before the parts are printed
 	public function child():SourceMap {
 		var c = new SourceMap(children.length + ".");
 		children.push(c);
 		return c;
 	}
 
-	// a marker for pos (and the name printed after it, renamed), or nothing
 	public function mark(pos:Null<Pos>, ?name:String):String {
 		if (pos == null || pos.pmin < 0) return "";
 		marks.push({pos: pos, name: name});
 		return String.fromCharCode(START) + prefix + (marks.length - 1) + String.fromCharCode(END);
 	}
 
-	// a marker's mark (`<mark>`, `<child>.<mark>`)
 	function markOf(id:String):{pos:Pos, name:Null<String>} {
 		var dot = id.indexOf(".");
 		return dot < 0 ? marks[Std.parseInt(id)] : children[Std.parseInt(id.substr(0, dot))].marks[Std.parseInt(id.substr(dot + 1))];
 	}
-	// (the printer's checks of its own text) its first and last characters, its width, past the markers
+	// the first and last characters and the width of the printer's text, ignoring markers
 	public static function first(s:String):String {
 		var i = 0;
 		while (i < s.length && StringTools.fastCodeAt(s, i) == START) i = s.indexOf(String.fromCharCode(END), i) + 1;
@@ -63,14 +60,14 @@ class SourceMap {
 		return n;
 	}
 
-	// a file's text without its markers, and its map (`json(<the file's name>)`; withContent: -D source-map-content)
+	// a file's text without markers, and its map as `json(fileName)`
 	public function finish(text:String, withContent = false):{code:String, json:String->String} {
 		var out = new StringBuf();
 		var sources:Array<String> = [], sourceIds = new Map<String, Int>();
 		var names:Array<String> = [], nameIds = new Map<String, Int>();
 		var mappings = new StringBuf();
 		var line = 0, col = 0, pending:Null<{pos:Pos, name:Null<String>}> = null;
-		// (VLQ: each field relative to the previous segment's, the column to the line's)
+		// VLQ fields are relative to the previous segment; the column is relative to the line
 		var lastCol = 0, lastSrc = 0, lastLine = 0, lastSrcCol = 0, lastName = 0, lineSegments = 0;
 		function segment(m:{pos:Pos, name:Null<String>}) {
 			var src = sourceIds.get(m.pos.pfile);
@@ -105,7 +102,7 @@ class SourceMap {
 			var c = StringTools.fastCodeAt(text, i);
 			if (c == START) {
 				var j = text.indexOf(String.fromCharCode(END), i);
-				// (of the marks before a character, the last: the innermost, or a name's)
+				// of several marks before a character the last wins: the innermost, or a name's
 				pending = markOf(text.substring(i + 1, j));
 				i = j + 1;
 				continue;
@@ -123,7 +120,7 @@ class SourceMap {
 					segment(pending);
 					pending = null;
 				}
-				// (columns in UTF-16 units: a character past U+FFFF two, on a host of code points)
+				// columns count UTF-16 units, so a character past U+FFFF is two on a host that counts code points
 				col += core.StringHelper.codePointHost && c >= 0x10000 ? 2 : 1;
 			}
 			out.addChar(c);
@@ -145,13 +142,12 @@ class SourceMap {
 		};
 	}
 
-	// the map's own sources' texts (-D source-map-content)
+	// the `sourcesContent` field
 	public static function content(sources:Array<String>):String
 		return "\"sourcesContent\":[" + [
 			for (s in sources) try Printer.quote(sys.io.File.getBytes(s).toString()) catch (_:Dynamic) "null"
 		].join(",") + "],";
 
-	// (a file's URL: its full path)
 	static function url(file:String):String {
 		var p = core.Path.getFullPath(file).split("\\").join("/");
 		return StringTools.startsWith(p, "/") ? "file://" + p : "file:///" + p;

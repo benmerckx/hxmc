@@ -7,9 +7,8 @@ import generators.Gctx;
 import hxmc.es.Es;
 import hxmc.es.Generator;
 
-// where the statics and `__init__`s go: in their class's body where what they reach is initialized before them, else
-// after the file's classes, else lazy (a cycle of what they reach). Bundled and modules place them differently
-// (BundledPlacement, ModulePlacement)
+// Decides where each static initializer and `__init__` goes. It stays in the class body when everything it uses is
+// already initialized. Otherwise it is moved later, or made lazy. Bundled and modules output differ in the details.
 @:access(hxmc.es.Generator)
 abstract class StaticsPlacement {
 	final gen:Generator;
@@ -18,13 +17,13 @@ abstract class StaticsPlacement {
 		this.gen = gen;
 	}
 
-	// the types (indexes of items) e reaches as it runs: those it names, and through the code of the statics,
-	// constructors and methods it calls (all the implementations of an instance's method); a function literal
-	// only where it is called or passed on (it may run then); each true where another class's code reaches it
+	// Returns the items e may reach when it runs, following the statics, constructors and methods it calls. An instance
+	// method call follows every override. A function literal counts only if it is called or passed on. The value is
+	// true when the item is reached from another class's code.
 	public function reaches(e:TExpr):Map<Int, Bool> {
 		var out = new Map<Int, Bool>(), seen = new Map<TClassField, Bool>();
-		// (the classes whose code it walks: the code of a class's own fields names it as its body has it, another's
-		// as the binding that is the class once its body has run)
+		// Inside its own body a class can refer to itself before it is fully set up. Code from another class needs the
+		// finished class binding.
 		var owners:Array<String> = [];
 		function need(t:ModuleType) {
 			var path = dot(tPath(t));
@@ -32,7 +31,7 @@ abstract class StaticsPlacement {
 			if (i != null) out.set(i.index, (owners.length > 0 && owners[owners.length - 1] != path) || out.get(i.index) == true);
 		}
 		var walk:(TExpr, Bool) -> Void = null;
-		// (TypeScript: how deep in functions the walk is: Lower names an enum abstract's value by its object there only)
+		// TypeScript: Lower refers to enum abstract values through their object, but only inside functions.
 		var inFn = 0;
 		function body(e:TExpr) {
 			inFn++;
@@ -46,7 +45,7 @@ abstract class StaticsPlacement {
 			switch cf.cfExpr {
 				case null:
 				case {eexpr: TFunction(f)}: body(f.tfExpr);
-				// (an instance field's value: the constructor's code)
+				// An instance field's initial value runs in the constructor.
 				case e if (instance): body(e);
 				case e: walk(e, true);
 			}
@@ -56,7 +55,7 @@ abstract class StaticsPlacement {
 			while (c != null) {
 				need(TClassDecl(c));
 				if (c.clConstructor != null) field(c.clConstructor, c);
-				// (filters.ES6Ctors: the constructor's code in a method, which it calls untyped)
+				// filters.ES6Ctors moves constructor code into this method and calls it untyped.
 				var moved = Lambda.find(c.clFields, x -> x.cfName == "_hx_constructor");
 				if (moved != null) field(moved, c);
 				for (f in c.clFields) if (f.cfExpr != null && !f.cfKind.match(Method(_))) field(f, c, true);
@@ -85,10 +84,8 @@ abstract class StaticsPlacement {
 			}
 		}
 		walk = (e, runs) -> {
-			// (a split's call: its code runs once its file is loaded, later)
+			// A split's code runs later, once its file is loaded.
 			if (gen.splitCalls.exists(e)) return;
-			// (TypeScript: an enum abstract's value, which Lower names by its abstract's object in a function's code: that
-			// object's class)
 			if (gen.typed && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
 					var a = Casts.enumOfValue(e.etype);
@@ -99,11 +96,10 @@ abstract class StaticsPlacement {
 				case TFunction(f):
 					if (runs) body(f.tfExpr);
 					return;
-				// (what runs, in parentheses: runs)
 				case TParenthesis(x) | TMeta(_, x) | TCast(x, _):
 					walk(x, runs);
 					return;
-				// (a local function: called where it is, most likely)
+				// A local function is most likely called nearby.
 				case TVar(_, {eexpr: TFunction(f)}):
 					body(f.tfExpr);
 					return;
@@ -130,8 +126,7 @@ abstract class StaticsPlacement {
 		return out;
 	}
 
-	// what each `__init__` and static's value reaches (place asks again as it goes): computed once, in parallel, before
-	// the files are ordered (ModuleOrder asks too)
+	// Computed once, in parallel, before ModuleOrder runs, since ModuleOrder needs it too.
 	public final reached = new haxe.ds.ObjectMap<TExpr, Map<Int, Bool>>();
 
 	function reachAll() {
@@ -146,26 +141,23 @@ abstract class StaticsPlacement {
 		for (i in 0...l.length) reached.set(l[i], r[i]);
 	}
 
-	// a class's `__init__`'s code, or null
 	static function initOf(item:Item):Null<TExpr> {
 		var c = item.cls;
 		return c == null || c.clInit == null ? null : c.clInit.cfExpr;
 	}
 
-	// whether a static's value runs code as its class's body does (a function runs nothing, and stays in the class, as
-	// Genjs has it; one without a value is declared, before `__init__`)
+	// Function values run nothing and always stay in the class, as in Genjs.
 	static function valued(f:TClassField):Bool
 		return f.cfExpr != null && !f.cfExpr.eexpr.match(TFunction(_));
 
-	// whether the type of file `other` is initialized before code of file `item` runs
 	abstract function runsBefore(other:Int, item:Int):Bool;
 
-	// (bundled) whether a deferred `__init__` reaches the type of index i
+	// Bundled only: whether a deferred `__init__` reaches item i.
 	function tainted(i:Int):Bool
 		return false;
 
-	// whether what e reaches is declared and initialized before `item` (or is item, but where code outside e reaches
-	// it: a class's binding is the class once its body has run)
+	// Whether everything e reaches is initialized before `item`. `item` itself is fine unless another class's code
+	// reaches it, because the class binding only exists once its body has run.
 	function ready(item:Item, e:TExpr):Bool {
 		var r = reached.get(e);
 		for (i in r.keys()) {
@@ -185,7 +177,6 @@ abstract class StaticsPlacement {
 		return true;
 	}
 
-	// sets each item's initInBody and inBody (and, modules, initLate, atEnd and lazy)
 	public function place() {
 		reachAll();
 		decide();
@@ -199,15 +190,15 @@ abstract class StaticsPlacement {
 
 	abstract function decide():Void;
 
-	// (the report) where a static not in its class's body goes, and why
+	// For js.order_report.
 	abstract function whereNot(item:Item, f:TClassField):String;
 }
 
-// bundled: the files are loaded in order (main, then a split's parents before it), each once the one before has run, so
-// another file's types are initialized. In a class, the statics after one that waits, wait too, in their order
+// Bundled files load one after another, so types from other files are always ready. Within a class, once one static
+// is deferred, all later ones are too, to keep their order.
 @:access(hxmc.es.Generator)
 class BundledPlacement extends StaticsPlacement {
-	// types whose code a deferred `__init__` reaches: not initialized before it runs
+	// Types a deferred `__init__` reaches. They are not ready before it runs.
 	final taintedBy = new Map<Int, Bool>();
 
 	function runsBefore(other:Int, item:Int):Bool
@@ -222,7 +213,7 @@ class BundledPlacement extends StaticsPlacement {
 			changed = false;
 			for (item in gen.items) {
 				var init = StaticsPlacement.initOf(item);
-				// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
+				// Untyped code must stay at the top level, as in Genjs, so its declarations stay global.
 				item.initInBody = init == null || (!hasRaw(init) && ready(item, init));
 				var deferred = !item.initInBody;
 				for (f in item.statics) {
@@ -248,9 +239,9 @@ class BundledPlacement extends StaticsPlacement {
 		return " after the types";
 }
 
-// modules: a file's types are initialized where its module has run before (ModuleOrder simulates the order). Each static
-// is in its class's body, else assigned after its file's classes where it waits only for them, else lazy; an `__init__`
-// that cannot run as its module does runs in the entry, before the main code (ModuleWriter.lowerLateInits)
+// For modules, another file is ready only if ModuleOrder's simulation runs it first. A static that is not ready goes
+// after its file's classes if it only waits for them, and is lazy otherwise. An `__init__` that is not ready runs in
+// the entry, before the main code.
 @:access(hxmc.es.Generator)
 class ModulePlacement extends StaticsPlacement {
 	final modules:ModuleWriter;
@@ -264,24 +255,20 @@ class ModulePlacement extends StaticsPlacement {
 		return modules.runsBefore(other, item);
 
 	function decide() {
-		// (the files' order first: a file whose statics reach a file that would run after it, imported first; ModuleOrder)
+		// The order must be known before `ready` can be asked.
 		modules.order.order();
 		for (item in gen.items) {
 			var init = StaticsPlacement.initOf(item);
-			// (untyped code: what it declares at the top level, as Genjs has it, so not in a block)
+			// Untyped code must stay at the top level, as in Genjs, so its declarations stay global.
 			item.initInBody = init == null || (!hasRaw(init) && ready(item, init));
 			if (init != null && !item.initInBody) item.initLate = !ready(item, init);
 			for (f in item.statics) item.inBody.set(f, !StaticsPlacement.valued(f) || ready(item, f.cfExpr));
 		}
-		// (a static that waits only for its file's classes (a class after its own): assigned after them, in order; lazy
-		// otherwise)
 		for (item in gen.items) for (f in item.statics) if (!item.inBody.get(f)) {
 			if (readyAtEnd(item, f.cfExpr)) item.atEnd.set(f, true) else item.lazy.set(f, true);
 		}
 	}
 
-	// whether what e reaches is initialized once item's file's classes are: another file's that has run, one of its own
-	// file's whose statics are in its body, or after it at the end
 	function readyAtEnd(item:Item, e:TExpr):Bool {
 		for (i in reached.get(e).keys()) {
 			if (i == item.index) continue;
@@ -299,7 +286,6 @@ class ModulePlacement extends StaticsPlacement {
 	function whereNot(item:Item, f:TClassField):String
 		return (item.atEnd.exists(f) ? " after its file's classes" : " lazy") + " (" + waitsFor(item, f.cfExpr) + ")";
 
-	// what keeps a static from its class's body: the classes it reaches that are not ready
 	function waitsFor(item:Item, e:TExpr):String {
 		var out = [];
 		for (i in reached.get(e).keys()) if (i != item.index) {

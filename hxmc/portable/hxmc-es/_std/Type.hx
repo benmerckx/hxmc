@@ -19,7 +19,7 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
  * DEALINGS IN THE SOFTWARE.
  */
-// hxmc: upstream's std/js/_std/Type.hx for -D js.mode=bundled: reflection's data under the runtime's symbols ($hx), enums as classes
+// hxmc: upstream's std/js/_std/Type.hx, changed for hxmc's ES output: reflection data under `$hx` symbols, enums as classes
 enum ValueType {
 	TNull;
 	TInt;
@@ -61,7 +61,7 @@ enum ValueType {
 		return untyped __define_feature__("Type.resolveClass", js.Hx.classes[name]);
 	}
 
-	// (a function: the program registers its enums in `$hx.enums` where it refers to it)
+	// Not inline: referencing it makes the program register its enums in `$hx.enums`.
 	public static function resolveEnum(name:String):Null<Enum<Dynamic>> {
 		return js.Hx.enums[name];
 	}
@@ -74,8 +74,7 @@ enum ValueType {
 		return js.lib.Object.create((cast cl).prototype);
 	}
 
-	// (an enum's constructor: a value (none of arguments) or a function, which `new` constructs)
-	// (by its index: the constructors are the enum's first values, in order; their keys may be renamed, the names not)
+	// Looks up by index because minification may rename keys, while `constructs` keeps the real names.
 	public static function createEnum<T>(e:Enum<T>, constr:String, ?params:Array<Dynamic>):T {
 		var i = (js.Hx.get(e, js.Hx.constructs) : Array<String>).indexOf(constr);
 		var f:Dynamic = i < 0 ? null : js.lib.Object.values(cast e)[i];
@@ -98,7 +97,7 @@ enum ValueType {
 		return createEnum(e, c, params);
 	}
 
-	// (the methods on the prototypes, the variables the classes list: js.Hx.fields; an interface's value lists all)
+	// Methods come from prototypes and variables from js.Hx.fields. An interface lists all its fields.
 	public static function getInstanceFields(c:Class<Dynamic>):Array<String> {
 		var result = [];
 		if (js.Boot.__isInterface(c))
@@ -115,7 +114,7 @@ enum ValueType {
 					case "constructor":
 					// skip special names
 					case _ if (accessor(proto, name)):
-					// (a property that is a JavaScript accessor: no field)
+					// JavaScript accessor properties are not fields.
 					case _:
 						if (result.indexOf(name) == -1)
 							result.push(name);
@@ -204,7 +203,6 @@ enum ValueType {
 		return js.Hx.get(js.Boot.__enumOf(e), js.Hx.constructs)[enumIndex(e)];
 	}
 
-	// (its arguments: its own fields, in their order)
 	public static inline function enumParameters(e:EnumValue):Array<Dynamic> {
 		return js.lib.Object.values(cast e);
 	}

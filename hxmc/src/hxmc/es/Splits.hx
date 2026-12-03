@@ -11,23 +11,12 @@ import haxe.ds.StringMap;
 
 using core.ds.VectorTools;
 
-// The split points of a program (`js.Bundle.split(name, init)`, hxmc's std,
-// hxmc/portable/js/Bundle.hx) and the chunks they make: which types each
-// output file defines.
+// Finds the split points (`js.Bundle.split`) and decides which chunk defines each type.
+// The rules are in docs/js.md, "Splitting".
 //
-// The splits of one name make one chunk, with an initializer per call. A
-// chunk's code is its initializers and the types they reach (through the
-// code of types, not through other splits); main's is the main expression
-// and the types it reaches, the types the generated code always uses
-// (js.Boot, HxOverrides, ...) and the exposed ones. Chunk B is loaded by A
-// when A's code calls a split of B. The chunks form a tree, by dominance:
-// a chunk's parent is the chunk that every way of loading it loads before
-// it (main, if nothing else). A type goes into the nearest common ancestor
-// of the chunks whose code reaches it: when any of them runs, that one has
-// run, so each type is defined once, and a chunk finds what it uses in
-// itself or in the chunks above it (shared types are pulled up, rather than
-// into a common chunk of their own). A type no code reaches (kept, or used
-// by reflection only) goes into main.
+// Chunks form a tree by dominance: a chunk's parent is the chunk that is always loaded before it. A type goes into the
+// nearest common ancestor of the chunks that reach it. So each type is defined once, and a chunk finds everything it
+// uses in itself or above it.
 class Splits {
 	public final main:Chunk;
 	public final chunks:Array<Chunk> = [];
@@ -38,8 +27,7 @@ class Splits {
 	final byName = new StringMap<Chunk>();
 	final com:Gctx;
 
-	// the types the generated code refers to by name without the typed tree
-	// naming them (Genjs's helpers, the casts and iterators)
+	// Types the generated code uses even though the typed tree does not mention them.
 	static final ALWAYS_MAIN = [
 		"js.Bundle", "js.Boot", "HxOverrides", "Std", "haxe.iterators.ArrayIterator", "haxe.iterators.ArrayKeyValueIterator", "js._Boot.HaxeError",
 		"haxe.Exception", "haxe.ValueException", "haxe.NativeStackTrace", "String", "Array", "Math"
@@ -58,12 +46,10 @@ class Splits {
 		if (com.main.mainExpr != null) scan(com.main.mainExpr, main.roots, main.calls, com.main.mainExpr);
 		if (splits.length == 0) return;
 		for (k in ALWAYS_MAIN) if (byKey.exists(k)) main.roots.push(byKey.get(k));
-		// (and the types whose `__init__` runs code the references do not show: raw JS, untyped
-		// names; it runs at startup, unsplit, and may set up anything)
-		// (and @:jsRequire externs: `require` is the main file's, a classic script's, not a split file's, a module's)
+		// An opaque `__init__` might set up anything, so it runs at startup. @:jsRequire externs stay in main because
+		// `require` exists in the main script but not in a split file, which is a module.
 		for (t in types) if (exposed(t) || t.opaqueInit || required(t)) main.roots.push(t);
 		for (c in chunks) reach(c);
-		// (a type no code reaches is main's, with what it uses)
 		var orphans = [for (t in types) if (t.users.length == 0) t];
 		if (orphans.length > 0) {
 			for (t in orphans) main.roots.push(t);
@@ -80,7 +66,7 @@ class Splits {
 
 	static function keyOf(t:ModuleType):String return sTypePath(tPath(t));
 
-	// --- the references of the code ---
+	// --- references ---
 
 	function scanType(info:TypeInfo) {
 		switch info.t {
@@ -114,9 +100,7 @@ class Splits {
 		if (i != null && refs.indexOf(i) < 0) refs.push(i);
 	}
 
-	// the types e refers to, into refs, and the splits it calls, into calls
-	// (root: the expression of the field, where captured locals must stay
-	// unassigned)
+	// `root` is the whole field body. Captured locals must not be assigned anywhere in it.
 	function scan(e:TExpr, refs:Array<TypeInfo>, calls:Array<SplitPoint>, root:TExpr) {
 		function loop(e:TExpr) {
 			switch e.eexpr {
@@ -135,7 +119,7 @@ class Splits {
 					addRefT(refs, TEnumDecl(en));
 				case TCast(_, t) if (t != null):
 					addRefT(refs, t);
-				// (Genjs's trace: haxe.Log.trace when the program sets it)
+				// Genjs prints trace as haxe.Log.trace.
 				case TIdent("`trace"):
 					var log = byKey.get("haxe.Log");
 					if (log != null && refs.indexOf(log) < 0) refs.push(log);
@@ -176,9 +160,8 @@ class Splits {
 		case _: e;
 	}
 
-	// the locals of the enclosing code that fn uses (in the order they are
-	// first used); each must never be assigned once declared, as the
-	// initializer may run later, in another file, with copies of their values
+	// The initializer may run later, in another file, with copies of the captured values. So a captured local must never
+	// change after its declaration.
 	static function captures(fn:TFunc, root:TExpr):Array<TVar> {
 		var declared = new Map<Int, Bool>(), used:Array<TVar> = [], seen = new Map<Int, Bool>();
 		function declare(v:TVar) declared.set(v.vId, true);
@@ -198,9 +181,9 @@ class Splits {
 			core.Texpr.iter(loop, e);
 		}
 		loop(fn.tfExpr);
-		// (a local of fn used before its declaration, in a loop: not a capture)
+		// Inside a loop, fn's own local can be used before its declaration. That is not a capture.
 		used = used.filter(v -> !declared.exists(v.vId));
-		// (a final is assigned once, before any use: the typer checks it)
+		// The typer already checks finals.
 		var checked = used.filter(v -> !hasVarFlag(v, VFinal));
 		if (checked.length > 0) {
 			var ids = new Map<Int, TVar>();
@@ -226,9 +209,8 @@ class Splits {
 		case _: false;
 	};
 
-	// the types an `__init__` acts on, into info.initRefs: those it takes as values (a class
-	// whose prototype it patches, which it reflects on or registers) and those whose statics it
-	// assigns; not those whose functions it only calls (helpers)
+	// Collects the types an `__init__` acts on: types it uses as values, and types whose statics it assigns. Types whose
+	// functions it only calls do not count.
 	function touched(e:TExpr, info:TypeInfo) {
 		function add(t:ModuleType) {
 			var i = byKey.get(keyOf(t));
@@ -242,7 +224,7 @@ class Splits {
 					add(TClassDecl(c));
 					loop(v);
 					return;
-				// (a static's class as the receiver of its access: not a value)
+				// `C.x` does not use C as a value.
 				case TField({eexpr: TTypeExpr(_)}, FStatic(_, _) | FEnum(_, _)):
 					return;
 				case _:
@@ -252,7 +234,7 @@ class Splits {
 		loop(e);
 	}
 
-	// whether an `__init__` runs code whose dependencies its references do not show
+	// Raw JS and untyped names hide what an `__init__` depends on.
 	static function opaque(e:TExpr):Bool {
 		var found = false;
 		function loop(e:TExpr) {
@@ -275,9 +257,8 @@ class Splits {
 		case _: false;
 	};
 
-	// --- the chunks ---
+	// --- chunks ---
 
-	// the types c's code reaches, and the chunks it loads
 	function reach(c:Chunk) {
 		var seen = new Map<Int, Bool>(), stack = c.roots.copy();
 		while (stack.length > 0) {
@@ -291,10 +272,8 @@ class Splits {
 		for (s in c.calls) if (c.loads.indexOf(s.chunk) < 0) c.loads.push(s.chunk);
 	}
 
-	// each chunk's parent: its immediate dominator in the graph of loads
-	// from main (Cooper, Harvey and Kennedy's iteration over the reverse
-	// postorder); a chunk main does not reach (its calls are in code that
-	// never runs) under main
+	// Sets each chunk's parent to its immediate dominator, using the Cooper, Harvey and Kennedy algorithm. Chunks that
+	// main never reaches go under main.
 	function dominators() {
 		var order = [], visited = new Map<Int, Bool>();
 		function dfs(c:Chunk) {
@@ -365,11 +344,8 @@ class Splits {
 		}
 	}
 
-	// A type's `__init__` runs when its chunk loads, before the chunk's code: it must be a chunk
-	// that is loaded no later than those of the types the `__init__` acts on (touched), so that it runs
-	// before their code does (e.g. it intercepts their methods before they are bound). A type
-	// whose chunk is below one of theirs moves up to their common ancestor, as reached from
-	// there, with what it uses; until nothing moves (types only move up).
+	// An `__init__` must run before the code of the types it acts on, for example to patch their methods before they
+	// are bound. So a type moves up until its chunk loads no later than theirs. Types only move up, so this ends.
 	function settle() {
 		var moved = true;
 		while (moved) {
@@ -383,7 +359,7 @@ class Splits {
 				moved = true;
 			}
 			if (!moved) break;
-			// (the moved code may call splits from higher up: the tree may change)
+			// Moved code may call splits from higher up, which can change the tree.
 			for (c in chunks) {
 				c.parent = null;
 				c.children.resize(0);
@@ -393,12 +369,10 @@ class Splits {
 		}
 	}
 
-	// each chunk's imports (the names, in the generated code, of the types of
-	// the chunks above it that its code uses) and exports (those of its own
-	// types that the chunks below it use); namesOf: the names a type's code
-	// defines (none for a type that generates nothing)
+	// Computes the names each chunk imports from above and exports to chunks below. `namesOf` gives the generated names
+	// of a type, or none if it generates nothing.
 	public function link(namesOf:ModuleType->Array<String>) {
-		// (anew: a build may link twice, its names differing, as -D js.minify=aside does)
+		// js.minify=aside links twice with different names.
 		for (c in chunks) {
 			c.imports.resize(0);
 			c.exports.resize(0);
@@ -425,8 +399,8 @@ class Splits {
 			ts.sort((a, b) -> a.index - b.index);
 			for (t in ts) for (n in namesOf(t.t)) c.exports.push(n);
 		}
-		// (a chunk imports every name above it: the scope its code had,
-		// unsplit; unused ones cost an assignment each)
+		// A chunk imports every name above it, so its code sees the same scope it had unsplit. Each unused one costs
+		// only an assignment.
 		for (c in chunks) {
 			if (c == main) continue;
 			var k = c.parent, above = [];
@@ -444,12 +418,11 @@ class TypeInfo {
 	public final index:Int;
 	public final key:String;
 	public final refs:Array<TypeInfo> = [];
-	// the types its `__init__` acts on (touched), and whether it runs code its references do not show
+	// Filled by `touched` and `opaque`.
 	public final initRefs:Array<TypeInfo> = [];
 	public var opaqueInit = false;
-	// the splits its code calls
 	public final calls:Array<SplitPoint> = [];
-	// the chunks whose code reaches it
+	// The chunks whose code reaches this type.
 	public final users:Array<Chunk> = [];
 	public var chunk:Null<Chunk>;
 
@@ -462,7 +435,7 @@ class TypeInfo {
 
 class SplitPoint {
 	public final id:Int;
-	// its index among its chunk's initializers
+	// Index among its chunk's initializers.
 	public final index:Int;
 	public final name:String;
 	public final call:TExpr;
@@ -482,26 +455,23 @@ class SplitPoint {
 
 class Chunk {
 	public final id:Int;
-	// its splits' name (main: null)
+	// Null for main.
 	public final name:Null<String>;
 	public final splits:Array<SplitPoint> = [];
-	// the types its initializers (main: the main expression and the types main
-	// always has) refer to, and the splits they call
+	// What the initializers refer to directly. For main, the main expression and the types main always holds.
 	public final roots:Array<TypeInfo> = [];
 	public final calls:Array<SplitPoint> = [];
-	// the chunks its code loads
 	public final loads:Array<Chunk> = [];
 	public var parent:Null<Chunk>;
 	public final children:Array<Chunk> = [];
 	public var depth = 0;
 	public final types:Array<TypeInfo> = [];
-	// the names it takes from the chunks above it, and gives the ones below
 	public final imports:Array<String> = [];
 	public final exports:Array<String> = [];
 	public final exported = new Map<Int, TypeInfo>();
-	// the names of the chunks above it that its own code uses (of all it could take)
+	// The imported names this chunk's own code actually uses.
 	public final used = new Map<String, Bool>();
-	// its code, its calls of splits as placeholders (Bundled), and its file
+	// Bundled fills these. Split calls in `code` are still placeholders.
 	public var code:Null<String>;
 	public var file:Null<String>;
 
@@ -510,7 +480,7 @@ class Chunk {
 		this.name = name;
 	}
 
-	// whether c is this chunk or one above it
+	// Whether c is this chunk or one of its ancestors.
 	public function sees(c:Chunk):Bool {
 		var k = this;
 		while (k != null) {

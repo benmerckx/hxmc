@@ -11,12 +11,11 @@ import hxmc.es.Generator;
 
 using StringTools;
 
-// -D js.mode=hot (es-modules): the build compared with the program running (Hot), and a patch of it where it can be one:
-// the declarations as the files assembled them (declared), compared part by part (hotPatch); the classes' constructors
-// ask js.Hot first (classDecl), modules' functions get a setter (moduleFields)
+// The writer for -D js.mode=hot. It compares each build with the running program and, when it can,
+// writes a patch file that updates the running code in place. See docs/js.md.
 class HotWriter extends ModuleWriter {
 	final hot:Hot;
-	// the files' declarations as they were assembled: what each wrote, its class, object or enum
+	// Every declaration as assembled, kept for comparison in hotPatch.
 	final hotItems:Array<{
 		file:OutFile,
 		item:Item,
@@ -25,7 +24,6 @@ class HotWriter extends ModuleWriter {
 		object:Null<Array<Prop>>,
 		enumArgs:Null<Array<Ex>>
 	}> = [];
-	// the patch's file
 	var hotFile:Null<OutFile> = null;
 
 	public function new(com:Gctx, options:hxmc.es.Options) {
@@ -33,20 +31,18 @@ class HotWriter extends ModuleWriter {
 		hot = new Hot(Path.directory(this.com.file));
 	}
 
-	// (the patch's file, before the files' names are settled)
+	// The patch must be added before file names are settled.
 	override function assemble():Array<Array<St>> {
 		var docs = super.assemble();
 		hotPatch(docs);
 		return docs;
 	}
 
-	// (-D js.mode=hot) `bind`: js.Hot's, which a patch's methods reach (hxmc-es/js/Hot.hx)
+	// Bound methods go through js.Hot so they reach patched code.
 	static final BIND = "function (o, name) {\n\treturn {js.Hot}.bind(o, name);\n}";
 
 	override function runtimeValues():Map<String, String> return ["bind" => BIND];
 
-	// the files written, the runtime's parts and the patch compared with the program running's; the patch's file, where
-	// it can be one; the record of the build
 	override function writeOutput(dir:String, decls:Array<String>) {
 		super.writeOutput(dir, decls);
 		hot.runtime([for (k in runtime.closure(rtUsed).keys()) k]);
@@ -79,7 +75,6 @@ class HotWriter extends ModuleWriter {
 			enumArgs: enumArgs
 		});
 
-	// (its constructor asks js.Hot first; but js.Hot's)
 	override function writtenClass(item:Item, cls:ClassDecl):ClassDecl
 		return item.path == "js.Hot" ? cls : {name: cls.name, superClass: cls.superClass, members: hotConstructor(cls, cls.members)};
 
@@ -88,13 +83,11 @@ class HotWriter extends ModuleWriter {
 		if (setter != null) deferredStatics.push(setter);
 	}
 
-	// (-D js.mode=hot) the build's declarations compared with those of the program running (Hot), part by part: where
-	// what changed is what a patch can change, a patch's file, which imports the running declarations and changes them
-	// with js.Hot's functions, at once:
+	// Compares each declaration with the running program. If every change can be patched, adds a patch file
+	// that imports the running declarations and updates them in one call:
 	//   Hot.apply([Hot.cls(C, class C$hot extends S { ... }, {...}), Hot.enumeration(E, {...}), ...])
-	// else the reasons to start again (Hot.restart)
+	// Otherwise records why the program must restart.
 	function hotPatch(docs:Array<Array<St>>) {
-		// (the bindings the files export, by their files)
 		var owner = new Map<Sym, Int>();
 		for (f in files) for (item in f.items) owner.set(item.sym, f.id);
 		for (k => s in moduleFields) {
@@ -104,17 +97,15 @@ class HotWriter extends ModuleWriter {
 		for (a => x in abstractTypes) owner.set(x.sym, x.file);
 		for (r in requires) owner.set(r.sym, -1);
 		for (f in files) if (f.path != null) hot.file(f.path, [for (s => file in owner) if (file == f.id) s.name]);
-		// (in the files while its code is built, which notes what it uses: Generator.use)
+		// The patch is in `files` while its code is built so Generator.use records what it needs.
 		var patch = new OutFile(files.length, null);
 		files.push(patch);
 		var changes:Array<Ex> = [];
-		// (the bindings the patch's code names, the files it is of)
 		var used = new Map<Sym, Bool>();
 		var from = new Map<Int, Bool>();
 		var was = current;
 		current = patch.id;
 		for (h in hotItems) {
-			// (what is printed apart, of the declaration's file, and the bindings it names)
 			var p = printer(h.file);
 			var names = new Map<Sym, Bool>();
 			p.bind = s -> {
@@ -125,7 +116,6 @@ class HotWriter extends ModuleWriter {
 				names = new Map();
 				return {text: f(), names: names};
 			}
-			// (what the patch takes, the bindings it names)
 			function take(x:{names:Map<Sym, Bool>}) {
 				for (s in x.names.keys()) used.set(s, true);
 				from.set(h.file.id, true);
@@ -138,7 +128,6 @@ class HotWriter extends ModuleWriter {
 				else switch h.item.t {
 					case TClassDecl(c) if (fieldsModule(c) != null): hotFunctions(h.item, c, p, print, take, path);
 					case _:
-						// (anything else: as it is printed)
 						var code = print(() -> {
 							for (s in h.pieces) if (!s.def.match(SBlank)) p.statement(s);
 							p.toString();
@@ -148,7 +137,7 @@ class HotWriter extends ModuleWriter {
 				}
 			if (change == null) continue;
 			changes.push(change);
-			// (a declaration's, but a module's functions', which the patch names by the module's path)
+			// Module functions are reached by the module's path, not a binding.
 			if (h.decl != null || h.object != null || h.enumArgs != null) used.set(h.item.sym, true);
 		}
 		current = was;
@@ -168,14 +157,13 @@ class HotWriter extends ModuleWriter {
 			if (f >= 0 && !patch.deps.contains(f)) patch.deps.push(f);
 		}
 		patch.deps.sort(Reflect.compare);
-		// (its locals' names: those of the files its code is of)
 		for (f in from.keys()) for (n in localsOf(f).keys()) localsOf(patch.id).set(n, true);
 		docs.push([code]);
 		hotFile = patch;
 	}
 
-	// (modules) a module's functions, which other modules cannot assign (an ES module's binding): the setter a patch sets
-	// them by, `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`; null where it has none
+	// Other modules cannot assign an ES module's bindings, so each module registers a setter for its functions:
+	// `Hot.module(path, (n, v) => { switch (n) { case "f": f = v; ...} })`
 	function moduleSetter(item:Item, c:TClass):Null<St> {
 		var n = new Sym(SLocal, "name"), v = new Sym(SLocal, "value");
 		var cases:Array<Case> = [
@@ -190,14 +178,11 @@ class HotWriter extends ModuleWriter {
 		]))));
 	}
 
-	// (hot) js.Hot, which the program has with -D js.mode=hot (Generator.install), and its function `name`, used by the file being
-	// assembled
 	function hotStatic(name:String):Ex {
 		var c = byPath.get("js.Hot").cls;
 		return Lower.field(type(TClassDecl(c), c.clPos), name, sns(c));
 	}
 
-	// (hot) a member's key as a part's name has it
 	static function hotKey(p:Printer, k:Key):String return switch k {
 		case KName(n) | KField(n, _): n;
 		case KString(n): Printer.quote(n);
@@ -205,19 +190,16 @@ class HotWriter extends ModuleWriter {
 		case KComputed(e): "[" + p.expr(e, 0) + "]";
 	}
 
-	// (hot) the key of a member removed, as js.Hot deletes it (null: a computed key's, a symbol's)
+	// Null for computed and private keys, which js.Hot cannot delete.
 	static function hotRemoved(key:String):Null<String> return switch key.charAt(0) {
 		case "[" | "#": null;
 		case "\"": haxe.Json.parse(key);
 		case _: key;
 	}
 
-	// (hot) a class's change. Its parts: each method (`m:` its slot: `s`/`i` static or not, `m`/`g`/`s` a method, a getter,
-	// a setter, `:`, its key), each variable's name (`f:`), each static's name (`s:`, its value the running class's), its
-	// constructor with its fields (`ctor`: what a new instance gets), its super class (`super`). The patch's class has the methods changed (an
-	// accessor with the other of its pair: a property is defined with both), the statics added, and where its
-	// constructor changed, its constructor and fields, which construct the class's instances from then on; the
-	// instances it has get the fields added from the prototype, as they read them (Hot.cls)
+	// Part names: `m:<s|i><m|g|s>:<key>` for methods, getters and setters; `f:` for variables; `s:` for statics
+	// (only added ones are patched, existing values stay); `ctor` for the constructor and field inits; `super`.
+	// A changed accessor is sent with its pair because a property is defined with both.
 	function hotClass(c:TClass, d:ClassDecl, p:Printer, print:(() -> String) -> {text:String, names:Map<Sym, Bool>}, take:{names:Map<Sym, Bool>}->Void,
 			path:String, self:Ex):Null<Ex> {
 		var parts = new Map<String, String>();
@@ -225,7 +207,7 @@ class HotWriter extends ModuleWriter {
 		var ctor:Array<{m:Member, names:Map<Sym, Bool>}> = [];
 		var ctorText = new StringBuf();
 		inline function one(m:Member) return print(() -> p.classDecl({name: d.name, superClass: null, members: [m]}));
-		// (a private member's TypeScript `protected`, `readonly`: not JavaScript's, the member as it is)
+		// `bare` drops TypeScript-only modifiers so they do not count as changes.
 		for (m in d.members.map(bare)) switch m {
 			case MMethod(_, _, _, MkConstructor):
 				var x = one(m);
@@ -251,7 +233,6 @@ class HotWriter extends ModuleWriter {
 			case _:
 		}
 		parts.set("ctor", Hot.hash(ctorText.toString()));
-		// (the variables, as Haxe has them: their values are set in the constructor)
 		var vars = new Map<String, TClassField>();
 		for (f in c.clFields) if (isPhysicalVarField(f) && !hasClassFieldFlag(f, CfExtern) && !accessors.isBacked(f)) {
 			parts.set("f:" + f.cfName, "");
@@ -272,7 +253,6 @@ class HotWriter extends ModuleWriter {
 		for (part in diff.added.concat(diff.changed)) switch part.substr(0, 2) {
 			case "m:":
 				add(part);
-				// (`m:ig:x` with `m:is:x`)
 				var kind = part.charAt(3);
 				if (kind == "g" || kind == "s") add(part.substr(0, 3) + (kind == "g" ? "s" : "g") + part.substr(4));
 			case "s:" if (diff.added.contains(part)):
@@ -281,7 +261,7 @@ class HotWriter extends ModuleWriter {
 		}
 		for (part in diff.removed) if (part.startsWith("m:")) {
 			var key = part.substr(5);
-			// (not where the key has a member still: a method now a getter)
+			// Skip keys still used by another member, e.g. a method that became a getter.
 			if (Lambda.exists(fresh, m -> switch m {
 				case MMethod(k, _, s, _): (s ? "s" : "i") == part.charAt(2) && hotKey(p, k) == key;
 				case _: false;
@@ -301,9 +281,9 @@ class HotWriter extends ModuleWriter {
 				take(x);
 			}
 		}
-		// (the variables added with a value: a function of it each, for the instances the class has. Their values are where
-		// filters.AddFieldInits put them, the constructor's first statements (`_hx_constructor`'s, where filters.ES6Ctors
-		// made one), `this.x = <value>`: not where the value names the constructor's locals)
+		// New fields get an initializer function so existing instances can be filled in. The values are found as
+		// `this.x = <value>` in the constructor (or `_hx_constructor`), where AddFieldInits puts them. Values that
+		// use constructor locals are skipped.
 		var fields:Array<Prop> = [];
 		var ctorBody = [];
 		for (m in d.members) switch m {
@@ -333,8 +313,7 @@ class HotWriter extends ModuleWriter {
 		]));
 	}
 
-	// (hot) an abstract's implementation's change: its functions (`m:`, as a class's methods), its values' names (`v:`,
-	// added only)
+	// An abstract's implementation object: `m:` for functions as in hotClass, `v:` for values (only added ones are patched).
 	function hotObject(props:Array<Prop>, p:Printer, print:(() -> String) -> {text:String, names:Map<Sym, Bool>}, take:{names:Map<Sym, Bool>}->Void,
 			path:String, self:Ex):Null<Ex> {
 		var parts = new Map<String, String>();
@@ -373,9 +352,8 @@ class HotWriter extends ModuleWriter {
 		return ex(ECall(hotStatic("object"), [self, ex(EObject(fresh)), ex(EArray(removed))]));
 	}
 
-	// (hot) an enum's change: its constructors, each by its index, its name and whether it has parameters
-	// (`c:<index>:<name>:<f|n>`); one removed or moved: a reason to start again (the program's values have their
-	// indexes); else, its constructors as `declareEnum` takes them (Hot.enumeration)
+	// Part names are `c:<index>:<name>:<f|n>`. Removing or moving a constructor needs a restart because
+	// existing values hold their index.
 	function hotEnum(args:Array<Ex>, p:Printer, print:(() -> String) -> {text:String, names:Map<Sym, Bool>}, take:{names:Map<Sym, Bool>}->Void,
 			path:String, self:Ex):Null<Ex> {
 		var parts = new Map<String, String>();
@@ -400,8 +378,8 @@ class HotWriter extends ModuleWriter {
 		return ex(ECall(hotStatic("enumeration"), [self].concat(args)));
 	}
 
-	// (hot) a module's functions' change (`fn:`), its variables' names (`v:`): those added or removed change what it
-	// exports (Hot.compare); the functions changed set by the setter the module registered (moduleFields)
+	// Module-level functions (`fn:`) and variables (`v:`). Adding or removing either changes the exports, which
+	// Hot.compare treats as a restart. Changed functions are set through the module's setter.
 	function hotFunctions(item:Item, c:TClass, p:Printer, print:(() -> String) -> {text:String, names:Map<Sym, Bool>},
 			take:{names:Map<Sym, Bool>}->Void, path:String):Null<Ex> {
 		var parts = new Map<String, String>();
@@ -420,16 +398,15 @@ class HotWriter extends ModuleWriter {
 		for (part in diff.changed) if (part.startsWith("fn:")) {
 			var x = fns.get(part.substr(3));
 			take(x);
-			// (unnamed: its name is the module's binding, which the setter sets)
+			// Unnamed, so it does not shadow the module binding the setter assigns.
 			var fn:Fn = {params: x.fn.params, rest: x.fn.rest, body: x.fn.body, arrow: false, pos: x.fn.pos};
 			o.push({key: KString(part.substr(3)), value: ex(EFn(fn))});
 		}
 		return o.length == 0 ? null : ex(ECall(hotStatic("functions"), [ex(EStr(path)), ex(EObject(o))]));
 	}
 
-	// (hot) a class's members with its constructor first asking js.Hot whether a patch replaced it (one with only that,
-	// where the class has none):
-	//   if (Hot.patched(C)) return Hot.construct(C, arguments, new.target);
+	// Prepends `if (Hot.patched(C)) return Hot.construct(C, arguments, new.target);` to the constructor,
+	// adding a constructor if there is none.
 	function hotConstructor(d:ClassDecl, members:Array<Member>):Array<Member> {
 		var self = ex(EId(d.name));
 		var check = st(SIf(ex(ECall(hotStatic("patched"), [self])), [

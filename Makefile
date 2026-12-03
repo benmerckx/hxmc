@@ -172,10 +172,10 @@ help:
 ##   mir-check   the Mir lane (hxmc/test/MirCheck.hx): bin/npm/native/HOST/haxe running the corpus
 ##               in itself, the macro cases with Mir macros against the reference, its compiled
 ##               functions kept across builds, its statics in the compilation server
-##   jsgen       bin/jsgen/haxe: the port with hxmc's JavaScript generator (-D js.mode=bundled)
+##   jsgen       bin/jsgen/haxe: the port with hxmc's JavaScript generator (-D js.mode=...)
 ##   jsgen-check its cases, split and not, under node (CASES="Basic" for some)
-##   jsgen-suites  upstream's tests/unit by it as es, es-modules and TypeScript (tsc, then node;
-##               JSGEN_TARGETS: a subset; hxmc/test/UpstreamSuites.hx)
+##   jsgen-suites  upstream's tests/unit by it as bundled (es), modules (es-modules) and TypeScript (ts)
+##               (tsc, then node; JSGEN_TARGETS: a subset; hxmc/test/UpstreamSuites.hx)
 ##   portable-check  hxmc's spans on Eval and JavaScript, built by the reference (make reference),
 ##               print what hxmc's builds print (hxmc/test/PortableCheck.hx)
 ##   upstream-suites  upstream's runtime suites (tests/unit, sys, threads) built by hxmc and run

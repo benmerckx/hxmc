@@ -4,28 +4,24 @@ import haxe.Json;
 import haxe.crypto.Md5;
 import haxe.io.Path;
 
-// -D js.mode=hot (es-modules): what a build has of the program that a running one can take without starting again
-// (docs/js.md, "Hot reload"). Each build writes, beside the entry, `_hx_hot.json`: each declaration as named parts with
-// their hashes (a class's methods, fields, constructor; an enum's constructors; ...: HotWriter.hotPatch names them), the
-// names each file exports, and the runtime's parts. The next build compares its own with them: what changed in each
-// declaration, which HotWriter.hotPatch turns into a patch (`_hx_hot/<n>.js`) or into a reason to start again.
+// The hot reload record, `_hx_hot.json`, written next to the entry file. It stores a hash for each part of each
+// declaration, the names each file exports, and the runtime parts. The next build diffs against it, and
+// HotWriter turns the diff into a patch or a restart. See "Hot reload" in docs/js.md.
 //
-// The record is of the program running: after a patch, of the files and the runtime as the program loaded them,
-// which a patch does not change.
+// The record always describes the running program. A patch does not reload files or the runtime, so after a
+// patch the record keeps the files and runtime as they were first loaded.
 typedef HotRecord = {
 	var seq:Int;
-	// (a file's path) the names it exports
+	// file path => exported names
 	var files:haxe.DynamicAccess<Array<String>>;
 	var runtime:Array<String>;
-	// (a declaration's path) its parts' hashes
+	// declaration path => part name => hash
 	var units:haxe.DynamicAccess<haxe.DynamicAccess<String>>;
-	// what the build is to the program running: a patch's file, or why it cannot be one (neither: nothing changed, or
-	// the first build)
+	// The patch file, or why a restart is needed. Neither is set on the first build or when nothing changed.
 	@:optional var patch:Null<String>;
 	@:optional var reload:Null<String>;
 }
 
-// what changed in a declaration's parts, by their names
 typedef HotDiff = {
 	var added:Array<String>;
 	var changed:Array<String>;
@@ -45,7 +41,7 @@ class Hot {
 		this.dir = dir;
 		var path = Path.join([dir, RECORD]);
 		var was:Null<HotRecord> = try sys.FileSystem.exists(path) ? Json.parse(sys.io.File.getContent(path)) : null catch (_:Dynamic) null;
-		// (a record of another shape: as if none)
+		// A record from an older format counts as none.
 		prev = was != null && was.units != null ? was : null;
 		cur = {
 			seq: was == null ? 0 : was.seq + 1,
@@ -67,7 +63,7 @@ class Hot {
 		cur.runtime = parts;
 	}
 
-	// a declaration's parts; what changed in them since the previous build (null: nothing, or the declaration is new)
+	// Records a declaration's parts. Returns null if nothing changed or the declaration is new.
 	public function unit(path:String, parts:Map<String, String>):Null<HotDiff> {
 		var m = new haxe.DynamicAccess<String>();
 		for (k => v in parts) m.set(k, v);
@@ -81,11 +77,9 @@ class Hot {
 		return d.added.length + d.changed.length + d.removed.length == 0 ? null : d;
 	}
 
-	// why the program running cannot take this build
 	public function restart(why:String) reasons.push(why);
 
-	// compared with the previous build: what else keeps a patch from being enough (patching: a patch, which may use
-	// any of the runtime's parts this build has)
+	// Changed exports always need a restart. A patch may also use runtime parts the running program never loaded.
 	public function compare(patching:Bool) {
 		if (prev == null) return;
 		for (path => names in cur.files) {
@@ -105,10 +99,9 @@ class Hot {
 
 	public function patchPath():String return DIR + "/" + cur.seq + ".js";
 
-	// the record, of the program running (patch: the patch's path, null where nothing changed)
 	public function save(patch:Null<String>) {
 		if (prev != null && reload == null) {
-			// (the files and the runtime as the program loaded them; those it has not yet, as they are now)
+			// Keep files and runtime as loaded. New files keep their current entry.
 			for (path => names in prev.files) cur.files.set(path, names);
 			cur.runtime = prev.runtime;
 			cur.patch = patch;

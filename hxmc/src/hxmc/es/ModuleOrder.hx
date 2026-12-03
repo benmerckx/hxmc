@@ -13,25 +13,22 @@ import hxmc.es.Generator;
 
 using StringTools;
 
-// (modules) the files' order: the cycles of modules whose classes extend each other's broken up (a file of its own, a
-// cycle's file), the order the files run in, and the files whose statics or classes would run before what they need
+// Orders the files of the modules output so that each class is defined after its super class, and statics run after
+// what they need. ES runs a module after the modules it imports, so import order decides run order.
 @:access(hxmc.es.Generator)
 class ModuleOrder {
 	final gen:ModuleWriter;
-	// (a file) 1 + the highest rank of the files of its classes' super classes
 	final rank = new Map<Int, Int>();
 
 	public function new(gen:ModuleWriter) {
 		this.gen = gen;
 	}
 
-	// (modules) A class's module runs before the modules of the classes extending it, or they fail to define
-	// theirs (`class B extends A` reads A). Modules extending each other's classes (`Left`'s LeftChild extends
-	// `Right`'s Right, which extends Left) have no such order: such a class moves to a file of its own,
-	// `<module>.<Class>.js`, which the code that uses it imports, until no such cycle is left. Of a cycle's classes,
-	// a module's secondary class moves, else the one of the module with the most.
+	// `class B extends A` reads A, so A's module must run first. If two modules extend each other's classes (`Left`'s
+	// LeftChild extends `Right`'s Right, which extends Left), no order works. Then one class moves to a file of its own,
+	// `<module>.<Class>.js`. We prefer a secondary class, otherwise one from the module with the most types. Repeat
+	// until no cycle is left.
 	public function breakCycles() {
-		// the files a file's classes' super classes are in (but its own)
 		function supers(i:Int):Array<{item:Item, to:Int}> {
 			var r = [];
 			for (item in gen.files[i].items) switch item.t {
@@ -42,9 +39,9 @@ class ModuleOrder {
 			}
 			return r;
 		}
-		// a cycle of files, by their super classes: its edges (the class, the file it extends one of), or null
+		// Returns the edges of a cycle of super classes, or null.
 		function cycle():Null<Array<{item:Item, to:Int}>> {
-			// (stack: the files being visited; via[j]: the edge from stack[j] to stack[j + 1])
+			// via[j] is the edge from stack[j] to stack[j + 1].
 			var state = new Map<Int, Int>(), stack:Array<Int> = [], via:Array<{item:Item, to:Int}> = [];
 			function dfs(i:Int):Null<Array<{item:Item, to:Int}>> {
 				state.set(i, 1);
@@ -76,7 +73,6 @@ class ModuleOrder {
 		for (round in 0...gen.items.length) {
 			var c = cycle();
 			if (c == null) return;
-			// (a class that is not its module's own, in a file with others; else the file's with the most)
 			var movable = c.filter(e -> gen.files[e.item.file].items.length > 1);
 			if (movable.length == 0) return;
 			var pick = Lambda.find(movable, e -> !isModuleType(e.item));
@@ -95,12 +91,11 @@ class ModuleOrder {
 		}
 	}
 
-	// (a module's own type: of its name)
+	// The type named after its module.
 	function isModuleType(item:Item):Bool return tPath(item.t).name == tInfos(item.t).mtModule.mPath.name;
 
-	// (modules) a module's file of the entry's name but for case (`main.js`, `Main`'s `Main.js`): one file where file
-	// names are case-insensitive, two where they are not; an error either way, at the module's type of its name, else
-	// at `main`
+	// A module file whose name differs from the entry's only by case (`main.js` and `Main.js`) would overwrite it on a
+	// case-insensitive file system. It is an error on every file system, not only where they would collide.
 	public function entryClash() {
 		var entry = gen.files[0].path.toLowerCase();
 		for (f in gen.files) if (f.id != 0 && f.path != null && f.path.toLowerCase() == entry) {
@@ -116,7 +111,7 @@ class ModuleOrder {
 		}
 	}
 
-	// 1 + the highest of the files of its classes' super classes (0: none): imported first, the more derived
+	// One more than the highest rank of its super classes' files. Higher ranks are imported first.
 	function rankOf(i:Int):Int {
 		var r = rank.get(i);
 		if (r != null) return r;
@@ -138,7 +133,7 @@ class ModuleOrder {
 	}
 
 	function barrels(late:Array<Int>) {
-		// (Tarjan: the strongly connected components of the imports)
+		// Tarjan's strongly connected components of the imports.
 		var index = new Map<Int, Int>(), low = new Map<Int, Int>(), onStack = new Map<Int, Bool>(), stack = [], n = 0;
 		var sccs:Array<Array<Int>> = [];
 		function strong(v:Int) {
@@ -167,7 +162,6 @@ class ModuleOrder {
 		for (f in gen.files) if (f.id != 0 && !gen.isSplit(f) && !index.exists(f.id)) strong(f.id);
 		for (c in sccs) {
 			var inCycle = [for (i in c) i => true];
-			// (the depth of its classes' super classes in the cycle's files)
 			var depth = new Map<Int, Int>();
 			function depthOf(i:Int):Int {
 				if (depth.exists(i)) return depth.get(i);
@@ -196,10 +190,8 @@ class ModuleOrder {
 		for (f in gen.files) if (!gen.barrelMembers.exists(f.id)) f.deps = gen.barrelDeps(f, f.deps);
 	}
 
-	// The order the files run in: each after what it imports, in the order of its imports, a split's once its
-	// parents' have (ES modules). The entry imports first the modules of the classes whose super classes would
-	// run after them, of what the generated code always uses, and the modules nothing imports (their `__init__`,
-	// reflection), then what its own code uses.
+	// The entry imports, in this order: modules that would otherwise run too early, modules the generated code always
+	// uses, modules nothing imports (for their `__init__` or for reflection), and then what its own code uses.
 	public function order() {
 		gen.flags();
 		for (f in gen.files) {
@@ -231,7 +223,7 @@ class ModuleOrder {
 				closure([f.id], reached);
 			}
 		}
-		// (a split's: the modules of its types nothing it imports loads)
+		// A split must also load the modules of its own types, even if none of its imports does.
 		for (f in gen.files) if (gen.isSplit(f)) {
 			var seen = new Map<Int, Bool>();
 			closure([f.id], seen);
@@ -260,7 +252,7 @@ class ModuleOrder {
 			}
 		}
 		fix();
-		// (where no order of the imports does: the cycles of those files import through a file of their own)
+		// If no import order works, route those cycles through a barrel file.
 		var late = lateFiles();
 		if (late.length > 0) {
 			barrels(late);
@@ -271,7 +263,7 @@ class ModuleOrder {
 			Sys.println("es-modules: " + fixes.length + " modules run first (" + [for (i in fixes) gen.files[i].path].join(", ") + ")");
 	}
 
-	// ES modules: a file runs after the files it imports, in their order (but for those already running)
+	// Simulates ES module evaluation: a file runs after its imports, in order, skipping files already started.
 	function simulate() {
 		gen.finished.clear();
 		var n = 0;
@@ -301,7 +293,7 @@ class ModuleOrder {
 		}
 	}
 
-	// the files of the classes whose super class's file has not run when theirs does
+	// Files that define a class before its super class's file has run.
 	function lateFiles():Array<Int> {
 		var out = [];
 		for (item in gen.items) switch item.t {
@@ -315,8 +307,8 @@ class ModuleOrder {
 		return out;
 	}
 
-	// the files of the statics and `__init__`s that reach a class of a file that has not run when theirs does: imported
-	// first by the entry, theirs run before (a cycle of what they reach, which no order has, makes them lazy: place)
+	// Files whose statics or `__init__` use a class from a file that has not run yet. The entry imports these first.
+	// When a cycle makes that impossible, StaticsPlacement makes the statics lazy.
 	function lateStatics():Array<Int> {
 		var out = [];
 		for (item in gen.items) {

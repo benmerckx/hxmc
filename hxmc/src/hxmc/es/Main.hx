@@ -1,10 +1,9 @@
 package hxmc.es;
 
-// the port's command line with hxmc's JavaScript generator (Generator), for
-// working on the generator without hxmc's native targets (make jsgen:
-// bin/jsgen/haxe). As HaxeMain gives other targets hxmc-portable, it gives
-// the program hxmc/portable (js.Bundle) of the checkout it was built in, when
-// there; and the checkout's std unless HAXE_STD_PATH is set.
+// A haxe command line with hxmc's JavaScript generator, for working on the
+// generator without hxmc's native targets (make jsgen builds bin/jsgen/haxe).
+// Like HaxeMain, it adds the checkout's hxmc/portable to the class path and
+// uses the checkout's std unless HAXE_STD_PATH is set.
 class Main {
 	static function main() {
 		Generator.install();

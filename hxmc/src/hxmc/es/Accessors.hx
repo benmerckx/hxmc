@@ -7,8 +7,8 @@ import hxmc.es.Generator;
 
 using StringTools;
 
-// the properties JavaScript has as accessors (Properties decides which): their members, the code that reads and writes
-// them, and what reflection sees of them
+// Output for properties that become JavaScript accessors: class members, reads and writes, and reflection.
+// Properties decides which ones change; docs/js.md#properties explains the scheme.
 @:access(hxmc.es.Generator)
 class Accessors {
 	final gen:Generator;
@@ -17,16 +17,15 @@ class Accessors {
 		this.gen = gen;
 	}
 
-	// the families decided: what all the code told, and the statics with storage set after their classes (`#x` is the
-	// class body's), which cannot change
+	// A static initialized after its class cannot use `#x` storage, since only the class body can reach it.
 	public function decideProperties() {
 		for (item in gen.items) for (f in item.statics) if (gen.props.mayBack(f) && !item.inBody.get(f)) gen.props.exclude(f, "a static set after its class");
 		gen.props.decide();
 		if (gen.options.properties.report) Sys.println(gen.props.report());
 	}
 
-	// an accessor's call as its family is: the property (`o.x`; `o.x = v`, its value used for nothing), else the call
-	// (and through `super`, where the family keeps its methods); TypeScript's `o["get_x"]()` (protected) `o["x"]`
+	// Turns an accessor call into `o.x`, or `o.x = v` when the result is unused. Calls through `super` stay calls
+	// when the family keeps its methods.
 	public function accessorEx(a:TClassField, call:Ex, discarded:Bool):Ex {
 		var f = gen.props == null ? null : gen.props.familyOf(a);
 		if (f == null) return call;
@@ -43,7 +42,7 @@ class Accessors {
 		}
 	}
 
-	// a property's storage as its family is: the class's #private field (`o.#x`), else the field
+	// A backed property's storage is the private field `o.#x`.
 	public function backedEx(p:TClassField, field:Ex):Ex {
 		if (gen.props == null || !gen.props.backed(p)) return field;
 		return switch field.def {
@@ -52,17 +51,14 @@ class Accessors {
 		}
 	}
 
-	// whether a property's storage is a #private field
 	public inline function isBacked(f:TClassField):Bool return gen.props != null && gen.props.backed(f);
 
-	// a static's member (its value in the class's body): of a property with storage, the #private field
 	public function staticMember(c:TClass, f:TClassField, v:Null<Ex>):Member
 		return isBacked(f) ? MField(KPrivate(f.cfName), v, true, f.cfType) : prot(f, readonly(f, MField(fieldKey(f.cfName, sns(c)), v, true, f.cfType)));
 
-	// a class's members, its accessors of properties that change as JS accessors: the accessor itself, or (its family keeps
-	// them as methods) the method and, after the class's first accessor of the family, the JS accessors that call it, or
-	// the ancestor's through `super` where the class has only one of the pair (a JS accessor hides its ancestors' pair);
-	// the storage of its properties with storage, #private fields, first (`statics`: those with values in the body)
+	// Accessor methods become `get x()`/`set x(v)`. If the family keeps its methods, JS accessors that call them are
+	// added after the first one. A class that defines only one half of the pair also gets the other half calling
+	// `super`, because a JS accessor hides both of the ancestor's. The `#x` storage fields go first.
 	public function accessorMembers(item:Item, c:TClass, members:Array<Member>):Array<Member> {
 		if (gen.props == null) return members;
 		var out:Array<Member> = [];
@@ -70,7 +66,7 @@ class Accessors {
 			if (isBacked(f) && !(st && item.statics.contains(f))) out.push(MField(KPrivate(f.cfName), null, st, f.cfType));
 		for (i in 0...members.length) {
 			var cf = item.memberFields[i];
-			// (TypeScript: the storage's declaration, above)
+			// already declared above as `#x`
 			if (cf != null && isBacked(cf)) continue;
 			var fam = cf == null ? null : gen.props.familyOf(cf);
 			if (fam == null) {
@@ -80,7 +76,7 @@ class Accessors {
 			var getter = fam.isGetter(cf);
 			switch members[i] {
 				case MMethod(_, fn, isStatic, MkMethod) if (!fam.keeps(getter)):
-					// (TypeScript: a setter returns nothing)
+					// a TypeScript setter cannot return a value
 					var f = getter || !gen.typed ? fn : withBody(fn, voidReturns(fn.body));
 					out.push(prot(fam.property, MMethod(fieldKey(fam.property.cfName, isStatic ? sns(c) : ins(c)), f, isStatic, getter ? MkGet : MkSet)));
 				case m:
@@ -91,7 +87,6 @@ class Accessors {
 		return out;
 	}
 
-	// a function's copy, of other statements
 	static function withBody(f:Fn, body:Array<St>):Fn return {
 		params: f.params,
 		rest: f.rest,
@@ -107,7 +102,7 @@ class Accessors {
 		contextual: f.contextual
 	};
 
-	// statements whose `return v` (not a nested function's) are `v; return`
+	// `return v` becomes `v; return` (nested functions are left alone)
 	static function voidReturns(body:Array<St>):Array<St> {
 		var out = [];
 		for (s in body) switch s.def {
@@ -136,10 +131,10 @@ class Accessors {
 		return false;
 	}
 
-	// (a property in `$hx.properties`: one JavaScript does not have as its own)
+	// Unchanged properties are the ones listed in `$hx.properties`.
 	public function reflected(p:TClassField):Bool return gen.props == null || gen.props.unchanged(p);
 
-	// (c's own accessor of the list, its code in the output)
+	// c's own accessor from the list, if it has a body
 	static function ownAccessor(c:TClass, l:Array<TClassField>, isStatic:Bool):Null<TClassField> {
 		for (x in (isStatic ? c.clStatics : c.clFields))
 			if (x.cfKind.match(Method(_)) && x.cfExpr != null && x.cfExpr.eexpr.match(TFunction(_)) && l.indexOf(x) >= 0) return x;
@@ -155,8 +150,8 @@ class Accessors {
 		return false;
 	}
 
-	// the JS accessors c needs besides its accessors that are JS accessors themselves: none unless c has one of fam's; then
-	// one calling c's accessor that stays a method, or the ancestor's through `super`
+	// The extra JS accessors c needs, only if c defines one of the family's accessors. Each one calls c's kept method
+	// or goes through `super`.
 	function jsAccessors(c:TClass, fam:Properties.Family):Array<Member> {
 		var isStatic = fam.statics;
 		var halves = [for (getter in [true, false]) {
@@ -172,7 +167,6 @@ class Accessors {
 			if (h.own == null && !h.inherited) continue;
 			var on = ex(h.own != null ? EThis : ESuper);
 			var v = new Sym(SLocal, "v");
-			// (TypeScript: of the property's type)
 			v.type = fam.property.cfType;
 			var body = if (h.getter)
 				[st(SReturn(h.own != null ? ex(ECall(Lower.field(on, h.own.cfName, ns), [])) : Lower.field(on, name, ns)))]
