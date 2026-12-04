@@ -174,7 +174,7 @@ help:
 ##               functions kept across builds, its statics in the compilation server
 ##   jsgen       bin/jsgen/haxe: the port with hxmc's JavaScript generator (-D js.mode=...)
 ##   jsgen-check its cases, split and not, under node (CASES="Basic" for some)
-##   jsgen-suites  upstream's tests/unit by it as bundled (es), modules (es-modules) and TypeScript (ts)
+##   jsgen-suites  upstream's tests/unit by it as bundled, modules and TypeScript (ts)
 ##               (tsc, then node; JSGEN_TARGETS: a subset; hxmc/test/UpstreamSuites.hx)
 ##   portable-check  hxmc's spans on Eval and JavaScript, built by the reference (make reference),
 ##               print what hxmc's builds print (hxmc/test/PortableCheck.hx)
@@ -319,7 +319,7 @@ bin/jsgen/haxe: $(TOOL) $(PORT_SRC) $(HXMC_SRC) $(STD) $(HOST_RT)
 jsgen-check: bin/jsgen/haxe
 	$(SCRIPT) JsGenCheck $(CASES)
 
-JSGEN_TARGETS ?= es es-modules ts
+JSGEN_TARGETS ?= bundled modules ts
 jsgen-suites: $(TOOL) bin/jsgen/haxe bin/lix/lix
 	@failed=; for t in $(JSGEN_TARGETS); do $(SCRIPT) UpstreamSuites --target $$t || failed="$$failed $$t"; done; \
 	if [ -n "$$failed" ]; then echo "jsgen-suites: failed:$$failed"; exit 1; fi

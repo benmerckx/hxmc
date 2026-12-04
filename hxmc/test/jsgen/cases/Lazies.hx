@@ -1,4 +1,4 @@
-// splits of modules (es-modules: `import()`s of the modules their code needs, as a bundler finds them): of
+// splits of modules (modules: `import()`s of the modules their code needs, as a bundler finds them): of
 // classes of other modules, one of which extends another module's class, of a cycle (lazies.Shape and lazies.Circle:
 // imported one after the other, the super class's first; lazies.Opener: beside a module the program has run)
 import lazies.Panel;

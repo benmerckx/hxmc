@@ -1,4 +1,4 @@
-// @:expose, and what `-D js.dts` declares of it (`<output>.d.ts`, the es-dts variant: checked with tsc where JsGenCheck has
+// @:expose, and what `-D js.dts` declares of it (`<output>.d.ts`, the bundled-dts variant: checked with tsc where JsGenCheck has
 // one): an exposed class (its public API, its unexposed ancestor's, properties as JavaScript has them, `readonly` where
 // only the class writes), an exposed static function and variable, under a path and at the top level
 // dts has: declare namespace lib.shapes {
@@ -18,15 +18,16 @@
 // dts has: type Length = number & { readonly [HxTypes.brand]: { readonly "Length": number } };
 // output has: $hx.expose("Exposed.greet",
 // output has: $hx.expose("lib.b",
-// (modules: the entry re-exports them under the last part of their path; a static is not exported)
+// (modules: the entry exports them under the last part of their path, a static's value once the program has loaded)
 // modules output has: export { Circle } from "./Exposed.js";
 // modules output has: export { greet } from "./Exposed.js";
 // modules output has: export { b } from "./Exposed.js";
+// modules output has: export const makeCircle = Circle.make;
+// modules output has: export const version = Circle.version;
 // modules output lacks: $hx.expose
-// modules output lacks: makeCircle
-// ts: import { Circle, greet, b } from "./main.ts";
+// ts: import { Circle, greet, b, makeCircle, version } from "./main.ts";
 // ts: const c: Circle = Circle.unit();
-// ts: const s: string = greet() + b + c.describe();
+// ts: const s: string = greet() + b + c.describe() + version + makeCircle(2).area();
 // dts lacks: get_kind
 // dts lacks: secret
 class Shape {

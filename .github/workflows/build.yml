@@ -50,7 +50,7 @@
 #   built by hxmc and run, natively and (unit) as a wasm32-wasi module under
 #   node (with its own tool from the stage0; make upstream-suites).
 # - jsgen: hxmc's JavaScript generator, its cases and upstream's tests/unit as
-#   es, es-modules and TypeScript (make jsgen-check jsgen-suites; no release
+#   bundled, modules and TypeScript (make jsgen-check jsgen-suites; no release
 #   waits for it).
 # - test: on each target's machine, the release binary's smoke test (with a
 #   TLS handshake and libuv), lix, hxmc's corpus and the port's self-compile;
@@ -884,8 +884,8 @@ jobs:
         if: failure()
         with: {name: upstream-suites, path: "bin/test/upstream-suites/*/*/*.log", retention-days: 7, if-no-files-found: ignore}
 
-  # hxmc's JavaScript generator (bin/jsgen/haxe): its cases (make jsgen-check) and upstream's tests/unit as es,
-  # es-modules and TypeScript (make jsgen-suites: tsc, then node, which runs `.ts` as it is from 23.6); no release
+  # hxmc's JavaScript generator (bin/jsgen/haxe): its cases (make jsgen-check) and upstream's tests/unit as
+  # bundled, modules and TypeScript (make jsgen-suites: tsc, then node, which runs `.ts` as it is from 23.6); no release
   # waits for it
   jsgen:
     needs: [changes, rt]
@@ -908,7 +908,7 @@ jobs:
           make hxmc lix jsgen
       - name: The generator's cases
         run: make jsgen-check
-      - name: Upstream's unit suite as es, es-modules and TypeScript
+      - name: Upstream's unit suite as bundled, modules and TypeScript
         run: make jsgen-suites
         timeout-minutes: 30
       - uses: actions/upload-artifact@v7

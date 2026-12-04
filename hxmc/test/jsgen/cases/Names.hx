@@ -1,4 +1,4 @@
-// a module's names, apart from the modules it imports (es-modules: a binding is named apart from its own module's
+// a module's names, apart from the modules it imports (modules: a binding is named apart from its own module's
 // names only): the module's own `Thing`, beside another module's `Thing` it imports (aliased), one it imports for
 // types only (TypeScript: named by its module), one a split loads (its import()'s binding aliased)
 // ts output has: import { Thing as Thing$1 } from "./names/a/Thing.ts";
