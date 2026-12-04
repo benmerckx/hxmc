@@ -1,9 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import core.TFunctions.*;
-import hxmc.es.Es;
-
 // Decides where TypeScript output needs `(e as any)`: places where Haxe accepted a value that TypeScript would
 // reject, such as untyped code, casts, GADT type parameters and extern signatures. Types are compared as Dts writes
 // them. Structures and functions are assumed to agree, as they do in Haxe. Also classifies enum abstracts.

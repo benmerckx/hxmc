@@ -1,12 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import generators.Gctx;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
-using StringTools;
-
 // Output for properties that become JavaScript accessors: class members, reads and writes, and reflection.
 // Properties decides which ones change; docs/js.md#properties explains the scheme.
 @:access(hxmc.es.Generator)

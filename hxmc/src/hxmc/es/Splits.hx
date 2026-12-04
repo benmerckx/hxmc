@@ -1,12 +1,6 @@
 package hxmc.es;
 
-import core.Globals;
 import core.Globals.*;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import generators.Gctx;
 import haxe.ds.StringMap;
 
 using core.ds.VectorTools;

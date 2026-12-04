@@ -1,99 +1,11 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
 import core.Globals.*;
 import core.Ast;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
 import generators.Genjs;
 import hxmc.es.Splits;
 import hxmc.es.Options;
-import hxmc.es.Es;
 import hxmc.es.StaticsPlacement;
-
-using StringTools;
-
-// A type that has a value in the output. Items keep Haxe's initialization order (com.types).
-class Item {
-	public final t:ModuleType;
-	public final index:Int;
-	public final sym:Sym;
-	public final path:String;
-	// output file index; 0 is the main file
-	public var file = 0;
-	// statics with a value (not methods), in source order
-	public final statics:Array<TClassField> = [];
-	// true if the static goes in the class body, false if it is assigned after the file's classes
-	public final inBody = new Map<TClassField, Bool>();
-	// modules: a static outside the body is either assigned at the end of the file or made lazy
-	public final atEnd = new Map<TClassField, Bool>();
-	public final lazy = new Map<TClassField, Bool>();
-	public var initInBody = true;
-	// modules: its `__init__` runs in the entry module
-	public var initLate = false;
-	public var decl:Null<ClassDecl> = null;
-	public final values = new Map<TClassField, Ex>();
-	public var init:Null<Array<St>> = null;
-	public final fns = new Map<TClassField, Fn>();
-	// parallel to decl's members: the field each one came from, if any (for Properties)
-	public final memberFields:Array<Null<TClassField>> = [];
-
-	public function new(t, index, sym, path) {
-		this.t = t;
-		this.index = index;
-		this.sym = sym;
-		this.path = path;
-	}
-
-	public var cls(get, never):Null<TClass>;
-
-	function get_cls() return switch t {
-		case TClassDecl(c): c;
-		case _: null;
-	}
-}
-
-// TypeScript: what code names as types. `needs` maps other files' bindings to their file.
-class TypeNames {
-	public final needs = new Map<Sym, Int>();
-	public var enumValue = false;
-
-	public function new() {}
-
-	public function addTo(n:TypeNames) {
-		for (s => from in needs) n.needs.set(s, from);
-		if (enumValue) n.enumValue = true;
-	}
-}
-
-class OutFile {
-	public final id:Int;
-	public final chunk:Splits.Chunk;
-	public final items:Array<Item> = [];
-	// bindings from other files it uses, mapped to their file
-	public final needs = new Map<Sym, Int>();
-	// TypeScript: bindings it only names as types get type-only imports
-	public final names = new TypeNames();
-	public final inits:Array<Fn> = [];
-	public var file:Null<String>;
-	// modules: its output path, and the files it imports in order
-	public var path:Null<String>;
-	public var deps:Array<Int> = [];
-	public var smap:Null<SourceMap> = null;
-	// modules: local names for imports that clash with its own names (ModuleWriter.aliases)
-	public final alias = new Map<Sym, String>();
-	public var taken:Null<Map<String, Bool>> = null;
-
-	public function new(id, chunk) {
-		this.id = id;
-		this.chunk = chunk;
-	}
-}
 
 // hxmc's JavaScript generator, beside the port's Genjs. Options decides when it runs; docs/js.md describes the
 // output. A generator set by a macro (setCustomJSGenerator) still replaces it.
@@ -252,8 +164,11 @@ abstract class Generator {
 	// modules: a file with no values is imported for its types only
 	function hasValue(f:OutFile):Bool return true;
 
-	// `names` collects what this part of the file names as types (TsWriter)
-	function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {}
+	// Sets up a printer for f. A `part` of f is printed beside its other parts, so what it collects must go into copies
+	// of its own, which `printed` adds to f's once all parts are printed (TsWriter's type names).
+	function preparePrinter(p:Printer, f:OutFile, part:Bool) {}
+
+	function printed(f:OutFile, part:Printer) {}
 
 	// top-level declarations of untyped code, made global
 	function globalized(init:Array<St>):Array<St> return [];
@@ -673,25 +588,24 @@ abstract class Generator {
 		sys.io.File.saveContent(path, r.code + (StringTools.endsWith(r.code, "\n") ? "" : "\n") + "//# sourceMappingURL=" + url + "\n");
 	}
 
-	// Printers run in parallel, so nothing they ask of the generator may change it. Each part of a file gets its own
-	// piece of the source map and its own `names`, which the file collects afterwards.
-	function printer(f:OutFile, ?smap:SourceMap, ?names:TypeNames):Printer {
+	// Printers run in parallel, so nothing they ask of the generator may change it. A part of a file gets its own piece
+	// of the source map.
+	function printer(f:OutFile, part = false):Printer {
 		var p = new Printer(tight);
-		if (names == null) names = f.names;
-		preparePrinter(p, f, names);
+		preparePrinter(p, f, part);
 		if (fieldNames != null && (tight || fieldsDebug)) p.fieldName = fieldName;
 		p.ref = refEx;
 		if (f.alias.iterator().hasNext()) p.bind = s -> nameIn(f, s);
 		p.accessor = accessors.accessorEx;
 		p.backed = accessors.backedEx;
-		p.smap = smap != null ? smap : f.smap;
+		p.smap = part && f.smap != null ? f.smap.child() : f.smap;
 		return p;
 	}
 
 	// Prints each statement (with the blank lines after it) as its own part, all in parallel, so one big file does not
 	// hold up the rest.
 	function printAll(docs:Array<Array<St>>):Array<String> {
-		var parts:Array<{f:OutFile, from:Int, to:Int, smap:Null<SourceMap>, names:Null<TypeNames>}> = [];
+		var parts:Array<{f:OutFile, from:Int, to:Int, p:Printer}> = [];
 		for (f in files) {
 			var pieces = docs[f.id], i = 0;
 			while (i < pieces.length) {
@@ -701,8 +615,7 @@ abstract class Generator {
 					f: f,
 					from: i,
 					to: j,
-					smap: f.smap == null ? null : f.smap.child(),
-					names: typed ? new TypeNames() : null
+					p: printer(f, true)
 				});
 				i = j;
 			}
@@ -710,14 +623,13 @@ abstract class Generator {
 		var texts = [for (_ in parts) ""];
 		parallel([for (k in 0...parts.length) k], k -> {
 			var x = parts[k];
-			var p = printer(x.f, x.smap, x.names);
-			for (i in x.from...x.to) p.statement(docs[x.f.id][i]);
-			texts[k] = p.toString();
+			for (i in x.from...x.to) x.p.statement(docs[x.f.id][i]);
+			texts[k] = x.p.toString();
 		});
 		var out = [for (_ in files) new StringBuf()];
 		for (k in 0...parts.length) {
 			out[parts[k].f.id].add(texts[k]);
-			if (parts[k].names != null) parts[k].names.addTo(parts[k].f.names);
+			printed(parts[k].f, parts[k].p);
 		}
 		return [for (b in out) b.toString()];
 	}
@@ -901,7 +813,6 @@ abstract class Generator {
 	var props:Null<Properties> = null;
 	var propsOn = false;
 
-
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
 	// Runtime field values are lowered like statics and printed like the output (minified with it), once each. Their
 	// lowerings are not replayed: what they name is in `$hx` or untyped.
@@ -953,7 +864,7 @@ abstract class Generator {
 
 	function collectAbstracts() {
 		for (t in com.types) switch t {
-			case TAbstractDecl(a) if (Casts.branded(a)):
+			case TAbstractDecl(a):
 				var item = a.aImpl == null ? null : byPath.get(dot(a.aImpl.clPath));
 				if (item != null) abstractTypes.set(a, {sym: item.sym, file: item.file}) else noImpl(t, a);
 			case _:
@@ -963,7 +874,7 @@ abstract class Generator {
 	// an abstract with no implementation (all functions inline)
 	function noImpl(t:ModuleType, a:TAbstract) {}
 
-	// branded abstracts: the binding of each one's type, and its file
+	// abstracts: the binding of each one's implementation (or type), and its file
 	final abstractTypes = new haxe.ds.ObjectMap<TAbstract, {sym:Sym, file:Int}>();
 	final typeOnly:Array<Sym> = [];
 	// modules: enum abstracts without implementation; their file gets an object of their values

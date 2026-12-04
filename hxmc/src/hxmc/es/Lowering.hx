@@ -1,11 +1,6 @@
 package hxmc.es;
 
-import core.TType;
-import core.Globals;
-import core.Error;
 import hxmc.es.Splits;
-import hxmc.es.Es;
-import hxmc.es.Generator;
 
 // One thing a Lowering used of the program, recorded in order. `file` is the output file the code goes in.
 enum Use {

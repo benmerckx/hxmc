@@ -1,7 +1,6 @@
 package hxmc.es;
 
 import core.Define;
-import core.Error;
 
 // What the generator is asked to do (docs/js.md), read from the defines once, before typing. A combination that makes
 // no sense is an error here; the rest of the generator reads only this.

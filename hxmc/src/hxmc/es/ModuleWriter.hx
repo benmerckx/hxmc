@@ -1,16 +1,7 @@
 package hxmc.es;
 
 import hxmc.es.Options;
-import generators.Gctx;
-import haxe.io.Path;
-import core.Globals;
-import core.TType;
-import core.TFunctions.*;
-import hxmc.es.Es;
-import hxmc.es.Generator;
 import hxmc.es.StaticsPlacement;
-
-using StringTools;
 
 // The modules output: one ES module per Haxe module, a runtime module (`_hx.js`), and an entry file that runs the main
 // code. See docs/js.md for the layout.
@@ -188,26 +179,12 @@ class ModuleWriter extends Generator {
 			}
 			return b.toString();
 		}
-		for (d in f.deps) {
-			var syms = [for (s => from in f.needs) if (from == d || (barrelMembers.exists(d) && barrelOf.get(from) == d)) s];
-			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
-			var names = [for (s in syms) f.alias.exists(s) ? s.name + " as " + f.alias.get(s) : s.name];
-			var target = Printer.quote(rel(path, this.files[d].path));
-			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
-		}
-		// TypeScript: files used only for types get `import type`, which does not run them.
-		var typeFiles = [];
-		for (s => from in f.names.needs) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
-		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
-		for (d in typeFiles) {
-			var names = [for (s => from in f.names.needs) if (from == d && !f.needs.exists(s)) s.name];
-			names.sort(Reflect.compare);
-			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(rel(path, this.files[d].path)) + ";\n");
-		}
-		// @:jsRequire modules. A CommonJS module's `module.exports` is its default export. Relative paths are relative
-		// to the main output file, as in Genjs's single file.
+		fileImports(b, f, path);
+		// @:jsRequire and @:js.import modules. A CommonJS module's `module.exports` is its default export. Relative paths
+		// are relative to the main output file, as in Genjs's single file.
 		for (r in requires) {
-			var type = if (f.needs.exists(r.sym)) "" else if (f.names.needs.exists(r.sym)) "type " else continue;
+			var type = requireKind(f, r.sym);
+			if (type == null) continue;
 			var mod = r.module.startsWith("./") || r.module.startsWith("../") ? rel(path, Path.normalize(r.module)) : r.module;
 			var from = " from " + Printer.quote(mod) + ";\n";
 			if (r.path == null || r.path == "default") b.add("import " + type + (r.whole ? "* as " : "") + r.sym.name + from) else {
@@ -222,10 +199,24 @@ class ModuleWriter extends Generator {
 		return b.toString();
 	}
 
+	// how f imports the module bound to s: "" for its values, null if it does not
+	function requireKind(f:OutFile, s:Sym):Null<String> return f.needs.exists(s) ? "" : null;
+
+	// the program's files f imports, in run order
+	function fileImports(b:StringBuf, f:OutFile, path:String) {
+		for (d in f.deps) {
+			var syms = [for (s => from in f.needs) if (from == d || (barrelMembers.exists(d) && barrelOf.get(from) == d)) s];
+			syms.sort((a, b) -> Reflect.compare(a.name, b.name));
+			var names = [for (s in syms) f.alias.exists(s) ? s.name + " as " + f.alias.get(s) : s.name];
+			var target = Printer.quote(rel(path, this.files[d].path));
+			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
+		}
+	}
+
 	// ------------------------------------------------------------------ layout hooks
 
 	// A split's call site loads the modules its code needs.
-	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) p.splitImport = id -> splitImports.splitImport(f.id, id);
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool) p.splitImport = id -> splitImports.splitImport(f.id, id);
 
 	override function declared(file:OutFile, item:Item, pieces:Array<St>, decl:Null<ClassDecl>, object:Null<Array<Prop>>, enumArgs:Null<Array<Ex>>) {}
 
@@ -283,6 +274,7 @@ class ModuleWriter extends Generator {
 	// An abstract without an implementation class still needs a type for TypeScript, and an enum abstract needs its
 	// values object.
 	override function noImpl(t:ModuleType, a:TAbstract) {
+		if (!Casts.branded(a)) return;
 		var values = Casts.enumValues(a) != null;
 		if (typed || values) {
 			var s = new Sym(SType(t), a.aPath.name);

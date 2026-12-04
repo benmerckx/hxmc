@@ -1,12 +1,6 @@
 package hxmc.es;
 
 import haxe.ds.StringMap;
-import core.Globals;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
-import core.Texpr;
-import generators.Gctx;
 import hxmc.es.Es.Ns;
 
 // -D js.minify.fields: short names for fields, of classes and structures alike. A name is either renamed everywhere

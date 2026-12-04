@@ -1,16 +1,20 @@
 package hxmc.es;
 
-import generators.Gctx;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
 import generators.Genjs;
-import hxmc.es.Es;
-import hxmc.es.Generator;
 import hxmc.es.Dts;
-import haxe.io.Path;
 
-using StringTools;
+// what a file's code names as types. `needs` maps other files' bindings to their file (-1: a module import).
+class TypeNames {
+	public final needs = new Map<Sym, Int>();
+	public var enumValue = false;
+
+	public function new() {}
+
+	public function addTo(n:TypeNames) {
+		for (s => from in needs) n.needs.set(s, from);
+		if (enumValue) n.enumValue = true;
+	}
+}
 
 // The writer for TypeScript output (an output file named .ts). On top of ModuleWriter it adds type
 // annotations (Ts), field declarations, casts where TypeScript is stricter than Haxe, abstract types and
@@ -30,9 +34,50 @@ class TsWriter extends ModuleWriter {
 
 	override public function enumIndex():Null<Sym> return indexSym;
 
-	override function preparePrinter(p:Printer, f:OutFile, names:TypeNames) {
+	// what each file names as types, by file id. Only filled while nothing runs in parallel (namesOf).
+	final typeNames = new Map<Int, TypeNames>();
+
+	function namesOf(f:OutFile):TypeNames {
+		var n = typeNames.get(f.id);
+		if (n == null) typeNames.set(f.id, n = new TypeNames());
+		return n;
+	}
+
+	// the bindings f names as types, mapped to their file (-1: a module import)
+	public function typeNeeds(f:OutFile):Map<Sym, Int> {
+		var n = typeNames.get(f.id);
+		return n == null ? [] : n.needs;
+	}
+
+	// Files used only for types get `import type`, which does not run them.
+	override function fileImports(b:StringBuf, f:OutFile, path:String) {
+		super.fileImports(b, f, path);
+		var typeFiles = [], typeNeeds = typeNeeds(f);
+		for (s => from in typeNeeds) if (from >= 0 && from != f.id && !f.needs.exists(s) && !typeFiles.contains(from)) typeFiles.push(from);
+		typeFiles.sort((a, b) -> Reflect.compare(this.files[a].path ?? "", this.files[b].path ?? ""));
+		for (d in typeFiles) {
+			var names = [for (s => from in typeNeeds) if (from == d && !f.needs.exists(s)) s.name];
+			names.sort(Reflect.compare);
+			b.add("import type { " + names.join(", ") + " } from " + Printer.quote(ModuleWriter.rel(path, this.files[d].path)) + ";\n");
+		}
+	}
+
+	// so do modules used only for types
+	override function requireKind(f:OutFile, s:Sym):Null<String> return f.needs.exists(s) ? "" : typeNeeds(f).exists(s) ? "type " : null;
+
+	// the names of each part being printed
+	final partNames = new haxe.ds.ObjectMap<Printer, TypeNames>();
+
+	override function preparePrinter(p:Printer, f:OutFile, part:Bool) {
+		var names = part ? new TypeNames() : namesOf(f);
+		if (part) partNames.set(p, names);
 		p.types = newTs(f, names);
-		super.preparePrinter(p, f, names);
+		super.preparePrinter(p, f, part);
+	}
+
+	override function printed(f:OutFile, part:Printer) {
+		partNames.get(part).addTo(namesOf(f));
+		partNames.remove(part);
 	}
 
 	function newTs(f:OutFile, names:TypeNames):Ts return new Ts(t -> typeRef(f, names, t), () -> enumValueRef(names), this.props);
@@ -99,7 +144,8 @@ class TsWriter extends ModuleWriter {
 
 	override function runtimeImports(f:OutFile, names:Array<String>, as:(Sym, String) -> String) {
 		if (indexFiles.exists(f.id)) names.push(as(indexSym, "index"));
-		if (f.names.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
+		var n = typeNames.get(f.id);
+		if (n != null && n.enumValue) names.push((names.length == 0 ? "" : "type ") + as(enumValueType, "EnumValue"));
 	}
 
 	// Typed as any: overloads, and the two-step constructors from ES6Ctors, which subclasses call without arguments.
@@ -188,9 +234,9 @@ class TsWriter extends ModuleWriter {
 	// Casts.hx decides the shape of each type.
 	function abstractTypesOf(file:OutFile):Array<St> {
 		var out:Array<St> = [];
-		var ts = newTs(file, file.names);
+		var ts = newTs(file, namesOf(file));
 		var branded = false;
-		for (a => x in abstractTypes) if (x.file == file.id) {
+		for (a => x in abstractTypes) if (x.file == file.id && Casts.branded(a)) {
 			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
 				ts.scope = scope;
 				ts.type(t);

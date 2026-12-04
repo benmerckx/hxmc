@@ -2,18 +2,10 @@ package hxmc.es;
 
 import haxe.ds.ObjectMap;
 import haxe.ds.StringMap;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
 
-// Turns Haxe properties into JavaScript accessors (`get x()`, `set x(v)`), with @:isVar storage in a #private field.
-// See docs/js.md for when this applies.
-//
-// A property, its overrides and its interface declarations form a family. `o.x` runs whichever accessor is behind `o`,
-// so a family changes as a whole or not at all.
-//
-// The lowerings report what the code does with accessors (called, taken, named...). `decide` then settles every family
-// before printing starts. After that, the printers only ask.
+// Turns Haxe properties into JavaScript accessors (`get x()`, `set x(v)`), with @:isVar storage in a #private field
+// (docs/js.md). A property, its overrides and its interface declarations form a family, which changes as a whole or
+// not at all. The lowerings report what the code does with accessors; `decide` settles every family before printing.
 class Properties {
 	public final families:Array<Family> = [];
 
