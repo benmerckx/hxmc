@@ -2,7 +2,6 @@ package hxmc.es;
 
 import haxe.Json;
 import haxe.crypto.Md5;
-import haxe.io.Path;
 
 // The hot reload record, `_hx_hot.json`, written next to the entry file. It stores a hash for each part of each
 // declaration, the names each file exports, and the runtime parts. The next build diffs against it, and

@@ -1,13 +1,6 @@
 package hxmc.es;
 
-import core.Globals;
-import core.TType;
-import core.TFunctions.*;
 import generators.Genjs;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
-using StringTools;
 
 // Maps Haxe types to TypeScript types. Used by TypeScript output (Ts), _externs.d.ts and the js.dts
 // declaration file. `ref` names the program's own types and returns null for `any`. Typedefs and abstracts

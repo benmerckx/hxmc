@@ -1,10 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import hxmc.es.Es;
-
-using StringTools;
-
 // Prints the Es tree as text: precedence, layout and TypeScript types. It decides nothing about the program.
 // Plain output is indented, one statement per line. Tight output drops optional whitespace and all comments.
 class Printer {
@@ -87,7 +82,6 @@ class Printer {
 		}
 		return at(i) == ")".code ? i + 1 : -1;
 	}
-
 
 	final buf = new StringBuf();
 	final tight:Bool;

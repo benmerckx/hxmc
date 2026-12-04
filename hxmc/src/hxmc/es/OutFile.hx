@@ -1,7 +1,5 @@
 package hxmc.es;
 
-import hxmc.es.Es;
-
 // one file of the output: the main file, a split, or a module
 class OutFile {
 	public final id:Int;

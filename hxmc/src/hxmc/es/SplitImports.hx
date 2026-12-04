@@ -1,12 +1,6 @@
 package hxmc.es;
 
-import core.TType;
-import core.TFunctions.*;
 import hxmc.es.Splits;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
-using StringTools;
 
 // Prints how a split is loaded. In modules mode, a split's call `import()`s the modules its code needs. Also prints the
 // runtime's table of split files. Splits decides what each split holds.

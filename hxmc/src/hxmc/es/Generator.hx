@@ -1,22 +1,11 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.Globals;
 import core.Globals.*;
 import core.Ast;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
 import generators.Genjs;
 import hxmc.es.Splits;
 import hxmc.es.Options;
-import hxmc.es.Es;
 import hxmc.es.StaticsPlacement;
-
-using StringTools;
 
 // hxmc's JavaScript generator, beside the port's Genjs. Options decides when it runs; docs/js.md describes the
 // output. A generator set by a macro (setCustomJSGenerator) still replaces it.
@@ -823,7 +812,6 @@ abstract class Generator {
 	// null when js.properties=off. propsOn is set before lowering, which creates props.
 	var props:Null<Properties> = null;
 	var propsOn = false;
-
 
 	function isSplit(f:OutFile):Bool return f.id != 0 && f.chunk != null;
 	// Runtime field values are lowered like statics and printed like the output (minified with it), once each. Their

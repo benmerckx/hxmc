@@ -1,15 +1,6 @@
 package hxmc.es;
 
-import haxe.io.Path;
-import core.TType;
 import core.Globals.*;
-import core.TFunctions.*;
-import core.Error;
-import generators.Gctx;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
-using StringTools;
 
 // The writer for -D js.mode=hot. It compares each build with the running program and, when it can,
 // writes a patch file that updates the running code in place. See docs/js.md.

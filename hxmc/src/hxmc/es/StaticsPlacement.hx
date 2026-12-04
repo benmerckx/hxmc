@@ -1,12 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import core.TFunctions.*;
-import core.Texpr;
-import generators.Gctx;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
 // Decides where each static initializer and `__init__` goes. It stays in the class body when everything it uses is
 // already initialized. Otherwise it is moved later, or made lazy. Bundled and modules output differ in the details.
 @:access(hxmc.es.Generator)

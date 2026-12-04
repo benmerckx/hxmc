@@ -1,19 +1,11 @@
 package hxmc.es;
 
-import core.TType;
 import core.Ast;
-import core.TFunctions.*;
-import generators.Gctx;
 
-// Runs before Genjs's constructor rewrite (filters.ES6Ctors). When a constructor uses `this` before `super()`, that
-// rewrite makes the class and its ancestors construct through `_hx_constructor`, which TypeScript cannot type.
-// So this pass moves those statements (field initializers come first) to just after `super(...)`, in order, when
-// nobody can tell the difference:
-//   - they use `this` only for the class's own variables, never in a closure, never passing it on
-//   - `super`'s arguments have no effects and read no local the moved statements declare or assign
-//   - the ancestor constructors only assign effect-free values to fields and call `super` with such arguments.
-//     An extern root constructor is trusted to do the same, since JavaScript class fields are also initialized
-//     after `super()`.
+// Genjs's constructor rewrite (filters.ES6Ctors) builds a class whose constructor uses `this` before `super()`
+// through `_hx_constructor`, which TypeScript cannot type. This pass runs first and moves those statements after
+// `super(...)` when that changes nothing: they only touch the class's own fields, `super`'s arguments have no
+// effects, and the ancestors' constructors only assign such values (an extern root is trusted to).
 class SuperFirst {
 	public static function run(com:Gctx) {
 		for (t in com.types) switch t {

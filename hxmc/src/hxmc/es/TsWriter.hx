@@ -1,16 +1,7 @@
 package hxmc.es;
 
-import generators.Gctx;
-import core.TType;
-import core.TFunctions.*;
-import core.Meta;
 import generators.Genjs;
-import hxmc.es.Es;
-import hxmc.es.Generator;
 import hxmc.es.Dts;
-import haxe.io.Path;
-
-using StringTools;
 
 // what a file's code names as types. `needs` maps other files' bindings to their file (-1: a module import).
 class TypeNames {

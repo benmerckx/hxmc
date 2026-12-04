@@ -1,18 +1,10 @@
 package hxmc.es;
 
 import haxe.ds.Vector;
-import core.Globals;
 import core.Globals.*;
 import core.Ast;
-import core.TType;
-import core.TFunctions.*;
 import core.TOther.ExtType;
-import core.Meta;
-import core.Error;
-import core.Texpr;
-import generators.Gctx;
 import generators.Genjs;
-import hxmc.es.Es;
 
 using core.ds.VectorTools;
 
@@ -718,7 +710,6 @@ class Lower {
 
 	public static function field(o:Ex, name:String, ns:Ns, ?p:Pos):Ex return validIdent(name) ? ex(EField(o, name, ns), p) : ex(EIndex(o, ex(EStr(name))), p);
 
-
 	// records a read or write of a property's @:isVar storage for Properties
 	function stored(f:TClassField, e:Ex):Ex {
 		if (!f.cfKind.match(Var(_)) || !Properties.isProperty(f) || !isPhysicalField(f)) return e;
@@ -1305,7 +1296,6 @@ class Lower {
 		}
 		return false;
 	}
-
 
 	// the object of a field access, as `any` where TypeScript would not have the field Haxe reads
 	function fieldObject(x:TExpr, f:TFieldAccess):Ex {

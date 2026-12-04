@@ -1,10 +1,6 @@
 package hxmc.es;
 
-import core.Globals;
 import core.Globals.Pos;
-import core.TType;
-import core.TFunctions.*;
-import core.Texpr;
 import generators.Genjs;
 
 // The ES2022 tree. The generator makes every decision in the tree and the printer only writes it (docs/js.md).

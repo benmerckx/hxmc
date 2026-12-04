@@ -1,8 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import hxmc.es.Es;
-
 // A type that has a value in the output. Items keep Haxe's initialization order (com.types).
 class Item {
 	public final t:ModuleType;

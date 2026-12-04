@@ -1,16 +1,8 @@
 package hxmc.es;
 
-import generators.Gctx;
-import haxe.io.Path;
-import core.TType;
-import core.TFunctions.*;
-import hxmc.es.Es;
 import hxmc.es.Options;
-import hxmc.es.Generator;
 import hxmc.es.StaticsPlacement;
 import hxmc.es.Dts;
-
-using StringTools;
 
 // The writer for -D js.mode=bundled: one main file plus one file per js.Bundle.split. See docs/js.md.
 //

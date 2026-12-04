@@ -1,16 +1,7 @@
 package hxmc.es;
 
 import hxmc.es.Options;
-import generators.Gctx;
-import haxe.io.Path;
-import core.Globals;
-import core.TType;
-import core.TFunctions.*;
-import hxmc.es.Es;
-import hxmc.es.Generator;
 import hxmc.es.StaticsPlacement;
-
-using StringTools;
 
 // The modules output: one ES module per Haxe module, a runtime module (`_hx.js`), and an entry file that runs the main
 // code. See docs/js.md for the layout.

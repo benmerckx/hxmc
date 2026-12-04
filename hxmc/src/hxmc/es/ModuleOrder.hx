@@ -1,17 +1,7 @@
 package hxmc.es;
 
-import core.TType;
-import haxe.io.Path;
-import core.Globals;
 import core.Globals.*;
-import core.TFunctions.*;
-import core.Error;
-import generators.Gctx;
 import hxmc.es.Splits;
-import hxmc.es.Es;
-import hxmc.es.Generator;
-
-using StringTools;
 
 // Orders the files of the modules output so that each class is defined after its super class, and statics run after
 // what they need. ES runs a module after the modules it imports, so import order decides run order.

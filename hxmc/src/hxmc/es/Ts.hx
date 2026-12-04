@@ -1,9 +1,5 @@
 package hxmc.es;
 
-import core.TType;
-import core.TFunctions.*;
-import hxmc.es.Es;
-
 // How the printer writes TypeScript types. The type mapping itself is in Dts. `ref` gives a type's name in the
 // current file and records the import it needs (null means `any`).
 interface Types {
