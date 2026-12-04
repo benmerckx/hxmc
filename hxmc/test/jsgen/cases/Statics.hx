@@ -1,4 +1,4 @@
-// statics whose values call other modules (es-modules: a module runs after those it imports, but those running): of
+// statics whose values call other modules (modules: a module runs after those it imports, but those running): of
 // a cycle of modules, where the one whose static needs the other runs second (the entry imports it first), of a cycle
 // of statics, where no order has both ready (one initialized when first read); one that constructs a class whose
 // constructor names the static's own (assigned after the file's classes)

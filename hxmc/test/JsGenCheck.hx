@@ -17,7 +17,6 @@ class JsGenCheck {
 	static final CASES = "hxmc/test/jsgen/cases";
 	static final OUT = "bin/test/jsgen";
 	static final HOT = "hxmc/test/jsgen/hot";
-	static final TSC = "bin/test/upstream-suites/typescript-5.9.3/node_modules/.bin/tsc";
 	static var failures = 0;
 	static var haxe:String;
 
@@ -91,35 +90,35 @@ class JsGenCheck {
 			if (!plain.ok) continue;
 			// (no `require` in an ES module: the wrapped run is one; no `import` in a function)
 			var wrappable = src.indexOf("@:jsRequire") < 0 && src.indexOf("@:js.import") < 0;
-			for (v in [{tag: "es", args: ["-D", "js.mode=bundled"]}, {tag: "es-es5", args: ["-D", "js.mode=bundled", "-D", "js-es=5"]},
-				{tag: "es-min", args: ["-D", "js.mode=bundled", "-D", "js.minify"]},
-				{tag: "es-fields", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields"]},
-				{tag: "es-aside", args: ["-D", "js.mode=bundled", "-D", "js.minify=aside", "-D", "js.chunk.hash_length=5"]},
-				{tag: "es-debug", args: ["-D", "js.mode=bundled", "--debug"]},
-				{tag: "es-fields-debug", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields", "--debug"]},
-				{tag: "es-wrapped", args: ["-D", "js.mode=bundled", "-D", "hxmc.check.wrapped"]},
-				{tag: "es-modules", args: ["-D", "js.mode=modules"]}, {tag: "es-modules-debug", args: ["-D", "js.mode=modules", "--debug"]},
-				{tag: "es-full", args: ["-D", "js.mode=bundled", "--dce", "full"]}, {tag: "es-modules-full", args: ["-D", "js.mode=modules", "--dce", "full"]},
-				{tag: "es-dts", args: ["-D", "js.mode=bundled", "-D", "js.dts"]},
-				{tag: "es-modules-ts", args: ["-D", "js.mode=modules", "-D", "hxmc.check.ts"]}
+			for (v in [{tag: "bundled", args: ["-D", "js.mode=bundled"]}, {tag: "bundled-es5", args: ["-D", "js.mode=bundled", "-D", "js-es=5"]},
+				{tag: "bundled-min", args: ["-D", "js.mode=bundled", "-D", "js.minify"]},
+				{tag: "bundled-fields", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields"]},
+				{tag: "bundled-aside", args: ["-D", "js.mode=bundled", "-D", "js.minify=aside", "-D", "js.chunk.hash_length=5"]},
+				{tag: "bundled-debug", args: ["-D", "js.mode=bundled", "--debug"]},
+				{tag: "bundled-fields-debug", args: ["-D", "js.mode=bundled", "-D", "js.minify", "-D", "js.minify.fields", "--debug"]},
+				{tag: "bundled-wrapped", args: ["-D", "js.mode=bundled", "-D", "hxmc.check.wrapped"]},
+				{tag: "modules", args: ["-D", "js.mode=modules"]}, {tag: "modules-debug", args: ["-D", "js.mode=modules", "--debug"]},
+				{tag: "bundled-full", args: ["-D", "js.mode=bundled", "--dce", "full"]}, {tag: "modules-full", args: ["-D", "js.mode=modules", "--dce", "full"]},
+				{tag: "bundled-dts", args: ["-D", "js.mode=bundled", "-D", "js.dts"]},
+				{tag: "modules-ts", args: ["-D", "js.mode=modules", "-D", "hxmc.check.ts"]}
 			]) {
-				if (v.tag == "es-wrapped" && !wrappable) continue;
+				if (v.tag == "bundled-wrapped" && !wrappable) continue;
 				// (-D js.dts: where the case says what its declarations have)
-				if (v.tag == "es-dts" && src.indexOf("// dts has: ") < 0) continue;
+				if (v.tag == "bundled-dts" && src.indexOf("// dts has: ") < 0) continue;
 				// (TypeScript: where the case says what TypeScript checks of it)
-				if (v.tag == "es-modules-ts" && src.indexOf("// ts: ") < 0) continue;
+				if (v.tag == "modules-ts" && src.indexOf("// ts: ") < 0) continue;
 				var dir = '$OUT/$name/${v.tag}';
 				var r = build(name, dir, v.args);
 				check('$name: ${v.tag} runs', r.ok, r.out);
 				if (!r.ok) continue;
 				check('$name: ${v.tag} prints as plain', r.out == plain.out, "plain:\n" + plain.out + "\n" + v.tag + ":\n" + r.out);
-				var files = [for (f in FileSystem.readDirectory(dir)) if (~/_[0-9a-f]{8}\.js$/.match(f) || (v.tag == "es-aside" && ~/_[0-9a-f]{5}\.js$/.match(f))) f];
-				// (es-modules: a split imports the modules it needs, no file of its own)
-				var want = v.tag.startsWith("es-modules") ? 0 : splitsIn(src + caseModules(name));
+				var files = [for (f in FileSystem.readDirectory(dir)) if (~/_[0-9a-f]{8}\.js$/.match(f) || (v.tag == "bundled-aside" && ~/_[0-9a-f]{5}\.js$/.match(f))) f];
+				// (modules: a split imports the modules it needs, no file of its own)
+				var want = v.tag.startsWith("modules") ? 0 : splitsIn(src + caseModules(name));
 				check('$name: ${v.tag} has ${want} split files', files.length == want, files.join(" "));
 				// (TypeScript's output: tsc on it and on `check.ts`, the case's `// ts: <line>`s, which `// @ts-expect-error` lines
 				// say what it rejects)
-				if (v.tag == "es-modules-ts") {
+				if (v.tag == "modules-ts") {
 					var lines = [], re = ~/^\/\/ ts: (.*)$/gm, pos = 0;
 					while (re.matchSub(src, pos)) {
 						lines.push(re.matched(1));
@@ -141,33 +140,26 @@ class JsGenCheck {
 					File.saveContent(dir + "/tsconfig.json", '{"compilerOptions": {"target": "es2022", "module": "nodenext", "moduleResolution": "nodenext", "strict": true, '
 						+ '"strictNullChecks": false, "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "skipLibCheck": true, '
 						+ '"lib": ["es2022", "dom"], "types": []}}');
-					var tsc = Sys.getEnv("HXMC_TSC");
-					if (tsc == null && FileSystem.exists(TSC)) tsc = FileSystem.fullPath(TSC);
-					if (tsc != null) {
-						var t = exec([tsc, "-p", dir], {merge: true});
-						check('$name: ${v.tag} checks with tsc', t.code == 0, t.out);
-					}
+					var t = exec([UpstreamSuites.tsc(), "-p", dir], {merge: true});
+					check('$name: ${v.tag} checks with tsc', t.code == 0, t.out);
 				}
-				// (-D js.dts: what the case says the declarations have, or lack; TypeScript reads them, with tsc: HXMC_TSC, else the
-				// upstream suites')
-				if (v.tag == "es-dts") {
+				// (-D js.dts: what the case says the declarations have, or lack; TypeScript reads them, with the
+				// upstream suites' tsc)
+				if (v.tag == "bundled-dts") {
 					var re = ~/^\/\/ dts (has|lacks): (.*)$/gm, pos = 0, dts = FileSystem.exists(dir + "/main.d.ts") ? File.getContent(dir + "/main.d.ts") : "";
 					while (re.matchSub(src, pos)) {
 						check('$name: ${v.tag} ' + re.matched(1) + " `" + re.matched(2) + "`", (dts.indexOf(re.matched(2)) >= 0) == (re.matched(1) == "has"), dts);
 						var m = re.matchedPos();
 						pos = m.pos + m.len;
 					}
-					var tsc = Sys.getEnv("HXMC_TSC");
-					if (tsc == null && FileSystem.exists(TSC)) tsc = TSC;
-					if (tsc != null) {
-						var t = exec([tsc, "--noEmit", "--strict", dir + "/main.d.ts"], {merge: true});
-						check('$name: ${v.tag} main.d.ts checks', t.code == 0, t.out);
-					}
+					var t = exec([UpstreamSuites.tsc(), "--noEmit", "--strict", dir + "/main.d.ts"], {merge: true});
+					check('$name: ${v.tag} main.d.ts checks', t.code == 0, t.out);
 				}
-				// (what the case says its output has, or lacks: `// output has: <text>`, `// output lacks: <text>`, in the plain es
-				// output's main.js)
-				if (v.tag == "es") {
-					var re = ~/^\/\/ output (has|lacks): (.*)$/gm, pos = 0, code = File.getContent(dir + "/main.js");
+				// (what the case says its output has, or lacks: `// output has: <text>`, `// output lacks: <text>`, in the plain bundled
+				// output's main.js; `// modules output has: <text>` in the modules entry, main.js)
+				if (v.tag == "bundled" || v.tag == "modules") {
+					var re = v.tag == "bundled" ? ~/^\/\/ output (has|lacks): (.*)$/gm : ~/^\/\/ modules output (has|lacks): (.*)$/gm;
+					var pos = 0, code = File.getContent(dir + "/main.js");
 					while (re.matchSub(src, pos)) {
 						var has = re.matched(1) == "has";
 						check('$name: ${v.tag} ' + re.matched(1) + " `" + re.matched(2) + "`", (code.indexOf(re.matched(2)) >= 0) == has);
@@ -175,7 +167,7 @@ class JsGenCheck {
 						pos = m.pos + m.len;
 					}
 				}
-				if (v.tag == "es-aside") {
+				if (v.tag == "bundled-aside") {
 					// (beside them the minified program, main.min.js, with split files of its own)
 					var mins = [for (f in FileSystem.readDirectory(dir)) if (~/_[0-9a-f]{5}\.min\.js$/.match(f)) f];
 					check('$name: ${v.tag} has ${want} minified split files', mins.length == want, mins.join(" "));
@@ -189,14 +181,14 @@ class JsGenCheck {
 				}
 			}
 		}
-		// (es-modules: an output named as a module's file but for case, `basic.js` of Basic's `Basic.js`, which one file
+		// (modules: an output named as a module's file but for case, `basic.js` of Basic's `Basic.js`, which one file
 		// is where file names are case-insensitive: an error, at the module's class)
 		if (only.length == 0 || only.contains("Basic")) {
-			var dir = '$OUT/Basic/es-modules-case';
+			var dir = '$OUT/Basic/modules-case';
 			rmrf(dir);
 			FileSystem.createDirectory(dir);
 			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/basic.js", "-D", "js.mode=modules"], {merge: true});
-			check("Basic: es-modules to basic.js fails, at Basic", c.code != 0 && c.out.indexOf("Basic.hx:3: characters 7-12") >= 0
+			check("Basic: modules to basic.js fails, at Basic", c.code != 0 && c.out.indexOf("Basic.hx:3: characters 7-12") >= 0
 				&& c.out.indexOf("but for case") >= 0, c.out);
 			// (an output named .ts: modules, without -D js.mode; not bundled)
 			var c = exec([haxe, "-cp", CASES, "-cp", "hxmc/portable", "-main", "Basic", "--js", dir + "/ts/main.ts"], {merge: true});
@@ -216,7 +208,7 @@ class JsGenCheck {
 			var want = File.getContent('$dir/expected.txt');
 			check('hot/$name: prints expected.txt', out.toString() == want, "expected:\n" + want + "\nprinted:\n" + out);
 		}
-		// (hot: es-modules's JavaScript only, an error with TypeScript's output)
+		// (hot: modules mode's JavaScript only, an error with TypeScript's output)
 		if (only.length == 0 || only.contains("hot")) {
 			var dir = '$OUT/hot/ts';
 			rmrf(dir);

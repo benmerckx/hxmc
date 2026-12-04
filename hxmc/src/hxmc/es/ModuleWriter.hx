@@ -2,6 +2,8 @@ package hxmc.es;
 
 import hxmc.es.Options;
 import hxmc.es.StaticsPlacement;
+import core.Message.WarningCode;
+import generators.Genjs;
 
 // The modules output: one ES module per Haxe module, a runtime module (`_hx.js`), and an entry file that runs the main
 // code. See docs/js.md for the layout.
@@ -211,6 +213,64 @@ class ModuleWriter extends Generator {
 			var target = Printer.quote(rel(path, this.files[d].path));
 			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
 		}
+	}
+
+	// ------------------------------------------------------------------ @:expose
+
+	// The entry file exports what @:expose names, under the last part of its path, so that a package's API is the entry's
+	// exports: a class or module-level field from its file (`export { Circle } from "./lib/Circle.js"`), a static's value
+	// (`field`) once the program has loaded (`export const version = Circle.version;`, as Genjs exposes it). Nothing goes
+	// on the global object.
+	final entryExports:Array<{name:String, sym:Sym, file:Int, pos:Pos, field:Null<TClassField>}> = [];
+
+	function entryExport(path:String, sym:Sym, file:Int, pos:Pos, ?field:TClassField) {
+		var name = path.substr(path.lastIndexOf(".") + 1);
+		for (e in entryExports) if (e.name == name) {
+			// (hot reload assembles a changed file again)
+			if (e.sym == sym && e.field == field) return;
+			com.warning(WGenerator, [], "@:expose: " + name + " is also exported here", e.pos);
+			Error.abort("@:expose: the entry file already exports " + name, pos);
+		}
+		entryExports.push({name: name, sym: sym, file: file, pos: pos, field: field});
+	}
+
+	override function expose(body:Array<St>, later:Array<St>, c:TClass, item:Item) {
+		Genjs.processExpose(c.clMeta, () -> item.path, s -> entryExport(s, item.sym, item.file, c.clPos));
+		for (f in c.clStatics) Genjs.processExpose(f.cfMeta, () -> item.path + "." + f.cfName, s -> {
+			if (item.file != 0) files[0].needs.set(item.sym, item.file);
+			entryExport(s, item.sym, item.file, f.cfPos, f);
+		});
+	}
+
+	override function exposeModuleField(body:Array<St>, exposed:Array<St>, item:Item, m:ModuleDef, f:TClassField, late:Bool)
+		Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> entryExport(s, moduleField(m, f), item.file, f.cfPos));
+
+	function entryExportLines(entry:String):String {
+		var b = new StringBuf();
+		for (e in entryExports) if (e.field == null) {
+			var names = e.sym.name == e.name ? e.name : e.sym.name + " as " + e.name;
+			b.add(e.file == 0 ? "export { " + names + " };\n" : "export { " + names + " } from " + Printer.quote(rel(entry, files[e.file].path)) + ";\n");
+		}
+		return b.toString();
+	}
+
+	// `export const version = Circle.version;`, or `const version$1 = ...; export { version$1 as version };` where the
+	// entry has the name already
+	function exposedStatics(taken:Map<String, Bool>):Array<St> {
+		var out:Array<St> = [];
+		for (e in entryExports) if (e.field != null) {
+			var local = e.name, i = 1;
+			while (taken.exists(local)) local = e.name + "$" + i++;
+			taken.set(local, true);
+			var s = new Sym(SLocal, local);
+			s.type = e.field.cfType;
+			var decl = st(SVar(VConst, [{name: s, init: Lower.member(typed ? ex(EAs(ex(EId(e.sym)))) : ex(EId(e.sym)), e.field.cfName)}]));
+			if (local == e.name) out.push(st(SExport(decl))) else {
+				out.push(decl);
+				out.push(st(SRaw("export { " + local + " as " + e.name + " };")));
+			}
+		}
+		return out;
 	}
 
 	// ------------------------------------------------------------------ layout hooks
@@ -446,11 +506,13 @@ class ModuleWriter extends Generator {
 			b.add("import " + Printer.quote("./" + INCLUDE) + ";\n");
 		}
 		b.add(imports(files[0], entry));
+		b.add(entryExportLines(entry));
 		b.add("\n");
 		b.add(decls[0]);
 		for (item in files[0].items) if (registered.exists(item.index)) b.add("$hx.types." + item.sym.name + " = " + item.sym.name + ";\n");
 		var p = printer(files[0]);
 		p.statements(lateInits);
+		p.statements(exposedStatics(files[0].taken ?? []));
 		p.statements(mainCode);
 		b.add(p.toString());
 		save(this.com.file, b.toString(), files[0].smap);

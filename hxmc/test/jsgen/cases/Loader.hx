@@ -16,7 +16,7 @@ class Loader {
 		function load() return js.Bundle.split("lazy", () -> Lazy.hello());
 		load().catchError(_ -> load()).then(v -> {
 			trace(v);
-			// (only a split build loads files, and es-modules not through js.Bundle.import: its splits are `import()`s, of
+			// (only a split build loads files, and modules not through js.Bundle.import: its splits are `import()`s, of
 			// modules, here none: Lazy is the caller's)
 			var split = haxe.macro.Compiler.getDefine("js.mode") == "bundled";
 			trace("loads through js.Bundle.import: " + ((calls == 2) == split));

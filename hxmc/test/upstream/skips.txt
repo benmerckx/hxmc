@@ -1,6 +1,6 @@
 # The tests of upstream's runtime suites that UpstreamSuites.hx leaves out on
 # hxmc, one per line:
-#   <suite> <native|wasm|*> <class>[.<method>] <category> <reason>
+#   <suite> <native|wasm|bundled|modules|ts|*> <class>[.<method>] <category> <reason>
 # BUG: an hxmc bug or missing feature, not fixed yet (docs/testing.md lists them);
 # TARGET: a behaviour hxmc chooses (that of hl, cpp and jvm where it can);
 # EXTERNAL: a service, a tool or another target's natives the test needs (as
@@ -23,6 +23,8 @@ unit * unit.TestDCE.testIssue6500 TARGET reflection sees hxmc's reachability on 
 unit * unit.TestDCE.testKeepSubInterface TARGET reflection sees hxmc's reachability on top of the compiler's DCE (docs/hxmc.md, "Reachability"): kept classes never constructed are not found by Type.resolveClass
 unit * unit.TestDCE.testFields TARGET reflection sees hxmc's reachability on top of the compiler's DCE (docs/hxmc.md, "Reachability"): fields and statics no live code reaches are not in the class's tables
 unit * unit.issues.Issue12838 BUG Reflect.field(String, "fromCharCode") is null: String's statics are the runtime's natives, in no class table (Type.getClassFields(String) is empty, Math's statics likewise)
+unit modules unit.issues.Issue8710 TARGET reads Genjs's global exports object ($hx_exports), which modules mode does not fill: @:expose makes the entry's exports (docs/js.md, "Externs, included files and `@:expose`")
+unit ts unit.issues.Issue8710 TARGET reads Genjs's global exports object ($hx_exports), which modules mode does not fill: @:expose makes the entry's exports (docs/js.md, "Externs, included files and `@:expose`")
 
 # --- sys ---
 

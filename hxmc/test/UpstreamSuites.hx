@@ -6,9 +6,9 @@ using StringTools;
 
 // Upstream Haxe's runtime suites (haxe/upstream/tests: unit, sys, threads)
 // built by hxmc and run, natively or as wasm32-wasi modules under node:
-//   bin/hxmc/hxmc -cp hxmc/test -cp haxe/test --run UpstreamSuites [--target wasm32-wasi|es|es-modules|ts] [--summary <file>] [suite ...]
-// es, es-modules and ts: unit by hxmc's JavaScript generator (bin/jsgen/haxe, -D js.mode=…; ts: an output named .ts, which implies modules), run under node;
-// ts (es-modules, `.ts`) type-checked by tsc first (TypeScript at TS_VERSION, or TSC), an error failing the suite.
+//   bin/hxmc/hxmc -cp hxmc/test -cp haxe/test --run UpstreamSuites [--target wasm32-wasi|bundled|modules|ts] [--summary <file>] [suite ...]
+// bundled, modules and ts: unit by hxmc's JavaScript generator (bin/jsgen/haxe, -D js.mode=…; ts: an output named .ts, which implies modules), run under node;
+// ts (modules, `.ts`) type-checked by tsc first (TypeScript at TS_VERSION, or TSC), an error failing the suite.
 // Each suite is copied to bin/test/upstream-suites/<target>/<suite> (the
 // submodule is never written), then
 //   - hxmc/test/upstream/<suite>.patch, when there is one, is applied to the
@@ -33,8 +33,8 @@ class UpstreamSuites {
 	static final OUT = "bin/test/upstream-suites";
 	static final TIMEOUT = 1800.;
 	static final SUITES = ["unit", "sys", "threads"];
-	static final JS = ["es", "es-modules", "ts"];
-	static final TS_VERSION = "7.0.2";
+	static final JS = ["bundled", "modules", "ts"];
+	static final TS_VERSION = "7.1.0-beta";
 	// the directories whose classes a suite finds itself (a class there can be removed)
 	static final FOUND = [
 		"unit" => ["src/unit/issues", "src/unit/teststd", "src/unit/hxcpp_issues"],
@@ -172,7 +172,7 @@ class UpstreamSuites {
 		return r;
 	}
 
-	// (es, es-modules, ts) hxmc/test/upstream/<suite>-js.hxml by bin/jsgen/haxe, the output an ES module (bin/<target>,
+	// (bundled, modules, ts) hxmc/test/upstream/<suite>-js.hxml by bin/jsgen/haxe, the output an ES module (bin/<target>,
 	// package.json's `"type": "module"`) node runs; ts: tsc first (hxmc/test/upstream/tsconfig.json)
 	static function runJs(suite:String, target:String, tool:String, skips:Skips) {
 		var r = newResult(suite);
@@ -186,7 +186,7 @@ class UpstreamSuites {
 		var out = 'bin/$target';
 		var main = '$out/$suite.${ts ? "ts" : "js"}';
 		var args = [tool].concat(patternArgs(p.patterns));
-		args = args.concat([FileSystem.fullPath('hxmc/test/upstream/$suite-js.hxml'), "-js", main]).concat(ts ? [] : ["-D", "js.mode=" + (target == "es" ? "bundled" : "modules")]);
+		args = args.concat([FileSystem.fullPath('hxmc/test/upstream/$suite-js.hxml'), "-js", main]).concat(ts ? [] : ["-D", "js.mode=" + target]);
 		// (JSGEN_DEFINES: more defines, space-separated: `js.minify js.minify.fields`)
 		var more = Sys.getEnv("JSGEN_DEFINES");
 		if (more != null) for (d in more.split(" ")) if (d != "") args = args.concat(["-D", d]);
@@ -235,17 +235,18 @@ class UpstreamSuites {
 
 	// TypeScript at TS_VERSION, installed under OUT
 	static function typescript():String {
-		var dir = FileSystem.fullPath(OUT) + "/typescript-" + TS_VERSION;
+		// (made before fullPath, which fails on a path that does not exist: a fresh checkout)
+		mkdirs(OUT + "/typescript-" + TS_VERSION);
+		var dir = FileSystem.fullPath(OUT + "/typescript-" + TS_VERSION);
 		if (!FileSystem.exists('$dir/node_modules/.bin/tsc')) {
-			mkdirs(dir);
 			var i = exec(["npm", "install", "--silent", "--no-save", "--prefix", dir, 'typescript@$TS_VERSION'], {merge: true});
 			if (i.code != 0) fail('npm could not install typescript@$TS_VERSION: ' + tail(i.out, 400));
 		}
 		return dir;
 	}
 
-	// tsc: TSC, or typescript()'s
-	static function tsc():String {
+	// tsc: TSC, or typescript()'s (JsGenCheck's too)
+	public static function tsc():String {
 		var env = Sys.getEnv("TSC");
 		return env != null && env != "" ? env : typescript() + "/node_modules/.bin/tsc";
 	}
@@ -290,7 +291,7 @@ class UpstreamSuites {
 }
 
 // hxmc/test/upstream/skips.txt: one test per line,
-//   <suite> <native|wasm|es|es-modules|ts|*> <class>[.<method>] <BUG|TARGET|EXTERNAL> <reason>
+//   <suite> <native|wasm|bundled|modules|ts|*> <class>[.<method>] <BUG|TARGET|EXTERNAL> <reason>
 // (`*`: native and wasm, hxmc's own targets)
 // BUG: an hxmc bug not fixed yet; TARGET: a behaviour hxmc chooses (that of
 // the static targets where it can); EXTERNAL: a service or another target's
@@ -308,8 +309,8 @@ class Skips {
 			l = l.trim();
 			if (l == "" || l.startsWith("#")) continue;
 			var w = ~/\s+/g.split(l);
-			if (w.length < 5 || !["BUG", "TARGET", "EXTERNAL"].contains(w[3]) || !["native", "wasm", "es", "es-modules", "ts", "*"].contains(w[1]))
-				throw '$path:$n: <suite> <native|wasm|es|es-modules|ts|*> <class>[.<method>] <BUG|TARGET|EXTERNAL> <reason>';
+			if (w.length < 5 || !["BUG", "TARGET", "EXTERNAL"].contains(w[3]) || !["native", "wasm", "bundled", "modules", "ts", "*"].contains(w[1]))
+				throw '$path:$n: <suite> <native|wasm|bundled|modules|ts|*> <class>[.<method>] <BUG|TARGET|EXTERNAL> <reason>';
 			var name = w[2];
 			// (a method starts with a lower-case letter, a class with an upper-case one)
 			var dot = name.lastIndexOf(".");
