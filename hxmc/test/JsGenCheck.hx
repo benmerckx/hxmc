@@ -17,7 +17,6 @@ class JsGenCheck {
 	static final CASES = "hxmc/test/jsgen/cases";
 	static final OUT = "bin/test/jsgen";
 	static final HOT = "hxmc/test/jsgen/hot";
-	static final TSC = "bin/test/upstream-suites/typescript-5.9.3/node_modules/.bin/tsc";
 	static var failures = 0;
 	static var haxe:String;
 
@@ -141,15 +140,11 @@ class JsGenCheck {
 					File.saveContent(dir + "/tsconfig.json", '{"compilerOptions": {"target": "es2022", "module": "nodenext", "moduleResolution": "nodenext", "strict": true, '
 						+ '"strictNullChecks": false, "noEmit": true, "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "skipLibCheck": true, '
 						+ '"lib": ["es2022", "dom"], "types": []}}');
-					var tsc = Sys.getEnv("HXMC_TSC");
-					if (tsc == null && FileSystem.exists(TSC)) tsc = FileSystem.fullPath(TSC);
-					if (tsc != null) {
-						var t = exec([tsc, "-p", dir], {merge: true});
-						check('$name: ${v.tag} checks with tsc', t.code == 0, t.out);
-					}
+					var t = exec([UpstreamSuites.tsc(), "-p", dir], {merge: true});
+					check('$name: ${v.tag} checks with tsc', t.code == 0, t.out);
 				}
-				// (-D js.dts: what the case says the declarations have, or lack; TypeScript reads them, with tsc: HXMC_TSC, else the
-				// upstream suites')
+				// (-D js.dts: what the case says the declarations have, or lack; TypeScript reads them, with the
+				// upstream suites' tsc)
 				if (v.tag == "es-dts") {
 					var re = ~/^\/\/ dts (has|lacks): (.*)$/gm, pos = 0, dts = FileSystem.exists(dir + "/main.d.ts") ? File.getContent(dir + "/main.d.ts") : "";
 					while (re.matchSub(src, pos)) {
@@ -157,12 +152,8 @@ class JsGenCheck {
 						var m = re.matchedPos();
 						pos = m.pos + m.len;
 					}
-					var tsc = Sys.getEnv("HXMC_TSC");
-					if (tsc == null && FileSystem.exists(TSC)) tsc = TSC;
-					if (tsc != null) {
-						var t = exec([tsc, "--noEmit", "--strict", dir + "/main.d.ts"], {merge: true});
-						check('$name: ${v.tag} main.d.ts checks', t.code == 0, t.out);
-					}
+					var t = exec([UpstreamSuites.tsc(), "--noEmit", "--strict", dir + "/main.d.ts"], {merge: true});
+					check('$name: ${v.tag} main.d.ts checks', t.code == 0, t.out);
 				}
 				// (what the case says its output has, or lacks: `// output has: <text>`, `// output lacks: <text>`, in the plain es
 				// output's main.js; `// modules output has: <text>` in the es-modules entry, main.js)

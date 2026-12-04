@@ -34,7 +34,7 @@ class UpstreamSuites {
 	static final TIMEOUT = 1800.;
 	static final SUITES = ["unit", "sys", "threads"];
 	static final JS = ["es", "es-modules", "ts"];
-	static final TS_VERSION = "7.0.2";
+	static final TS_VERSION = "7.1.0-beta";
 	// the directories whose classes a suite finds itself (a class there can be removed)
 	static final FOUND = [
 		"unit" => ["src/unit/issues", "src/unit/teststd", "src/unit/hxcpp_issues"],
@@ -244,8 +244,8 @@ class UpstreamSuites {
 		return dir;
 	}
 
-	// tsc: TSC, or typescript()'s
-	static function tsc():String {
+	// tsc: TSC, or typescript()'s (JsGenCheck's too)
+	public static function tsc():String {
 		var env = Sys.getEnv("TSC");
 		return env != null && env != "" ? env : typescript() + "/node_modules/.bin/tsc";
 	}

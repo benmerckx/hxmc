@@ -163,10 +163,12 @@ tests are `TARGET` skips.
 `es` (`js.mode=bundled`), `es-modules` (`js.mode=modules`) and `ts` (modules
 with a `.ts` output, which is TypeScript). It runs them under node
 (`JSGEN_TARGETS=` narrows it). The TypeScript output is first checked by `tsc`
-(TypeScript 7.0.2, installed under `bin/test/upstream-suites`, or `TSC=`) with
+(TypeScript 7.1.0-beta, installed under `bin/test/upstream-suites`, or `TSC=`) with
 `strict` on and `strictNullChecks` off; an error fails the suite. A `*` in
 `skips.txt` means hxmc's own targets; the generator's are named (`es`,
-`es-modules`, `ts`). All three run the whole suite (1620 tests), none skipped.
+`es-modules`, `ts`). All three run the whole suite (1627 tests), but for
+`Issue8710` in `es-modules` and `ts`: it reads an exposed static from the global
+object, which modules mode does not expose.
 `JSGEN_DEFINES=` adds defines (space-separated): `JSGEN_DEFINES="js.minify
 js.minify.fields" make jsgen-suites JSGEN_TARGETS=es` runs it minified with the
 fields renamed (docs/js.md; bundled only), which passes too.

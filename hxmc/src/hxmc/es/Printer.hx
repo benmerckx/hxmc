@@ -335,11 +335,11 @@ class Printer {
 				enumDecl(name, call, en, index, true);
 			case SEnum(name, call, en, index):
 				enumDecl(name, call, en, index, false);
+			// (the class's `implements` aliases before `export`, once)
+			case SExport({def: SClass(c)}):
+				implementsAliases(c);
+				buf.add(tabs(indent) + "export " + classDecl(c) + nl());
 			case SExport(inner):
-				switch inner.def {
-					case SClass(c): implementsAliases(c);
-					case _:
-				}
 				buf.add(tabs(indent) + "export ");
 				var old = indent;
 				indent = 0;
