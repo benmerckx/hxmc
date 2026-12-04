@@ -1,6 +1,5 @@
 package hxmc.es;
 
-import core.Globals.Pos;
 
 // Source maps (v3) for the printed files. The printer embeds a marker in its text (`mark`) where an expression or
 // statement starts, and before a renamed name. `finish` strips the markers and maps each one to the next non-space
