@@ -165,9 +165,10 @@ class JsGenCheck {
 					}
 				}
 				// (what the case says its output has, or lacks: `// output has: <text>`, `// output lacks: <text>`, in the plain es
-				// output's main.js)
-				if (v.tag == "es") {
-					var re = ~/^\/\/ output (has|lacks): (.*)$/gm, pos = 0, code = File.getContent(dir + "/main.js");
+				// output's main.js; `// modules output has: <text>` in the es-modules entry, main.js)
+				if (v.tag == "es" || v.tag == "es-modules") {
+					var re = v.tag == "es" ? ~/^\/\/ output (has|lacks): (.*)$/gm : ~/^\/\/ modules output (has|lacks): (.*)$/gm;
+					var pos = 0, code = File.getContent(dir + "/main.js");
 					while (re.matchSub(src, pos)) {
 						var has = re.matched(1) == "has";
 						check('$name: ${v.tag} ' + re.matched(1) + " `" + re.matched(2) + "`", (code.indexOf(re.matched(2)) >= 0) == has);

@@ -2,6 +2,8 @@ package hxmc.es;
 
 import hxmc.es.Options;
 import hxmc.es.StaticsPlacement;
+import core.Message.WarningCode;
+import generators.Genjs;
 
 // The modules output: one ES module per Haxe module, a runtime module (`_hx.js`), and an entry file that runs the main
 // code. See docs/js.md for the layout.
@@ -211,6 +213,41 @@ class ModuleWriter extends Generator {
 			var target = Printer.quote(rel(path, this.files[d].path));
 			b.add(names.length == 0 ? "import " + target + ";\n" : "import { " + names.join(", ") + " } from " + target + ";\n");
 		}
+	}
+
+	// ------------------------------------------------------------------ @:expose
+
+	// The entry file re-exports what @:expose names (`export { Circle } from "./lib/Circle.js"`), under the last part of
+	// its path, so that a package's API is the entry's exports. Nothing goes on the global object.
+	final entryExports:Array<{name:String, sym:Sym, file:Int, pos:Pos}> = [];
+
+	function entryExport(path:String, sym:Sym, file:Int, pos:Pos) {
+		var name = path.substr(path.lastIndexOf(".") + 1);
+		for (e in entryExports) if (e.name == name) {
+			// (hot reload assembles a changed file again)
+			if (e.sym == sym) return;
+			com.warning(WGenerator, [], "@:expose: " + name + " is also exported here", e.pos);
+			Error.abort("@:expose: the entry file already exports " + name, pos);
+		}
+		entryExports.push({name: name, sym: sym, file: file, pos: pos});
+	}
+
+	override function expose(body:Array<St>, later:Array<St>, c:TClass, item:Item) {
+		Genjs.processExpose(c.clMeta, () -> item.path, s -> entryExport(s, item.sym, item.file, c.clPos));
+		for (f in c.clStatics) if (Meta.has(Meta.Expose, f.cfMeta))
+			com.warning(WGenerator, [], "@:expose on a static is not exported in modules mode: expose its class, or make it a module-level field", f.cfPos);
+	}
+
+	override function exposeModuleField(body:Array<St>, exposed:Array<St>, item:Item, m:ModuleDef, f:TClassField, late:Bool)
+		Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> entryExport(s, moduleField(m, f), item.file, f.cfPos));
+
+	function entryExportLines(entry:String):String {
+		var b = new StringBuf();
+		for (e in entryExports) {
+			var names = e.sym.name == e.name ? e.name : e.sym.name + " as " + e.name;
+			b.add(e.file == 0 ? "export { " + names + " };\n" : "export { " + names + " } from " + Printer.quote(rel(entry, files[e.file].path)) + ";\n");
+		}
+		return b.toString();
 	}
 
 	// ------------------------------------------------------------------ layout hooks
@@ -446,6 +483,7 @@ class ModuleWriter extends Generator {
 			b.add("import " + Printer.quote("./" + INCLUDE) + ";\n");
 		}
 		b.add(imports(files[0], entry));
+		b.add(entryExportLines(entry));
 		b.add("\n");
 		b.add(decls[0]);
 		for (item in files[0].items) if (registered.exists(item.index)) b.add("$hx.types." + item.sym.name + " = " + item.sym.name + ";\n");

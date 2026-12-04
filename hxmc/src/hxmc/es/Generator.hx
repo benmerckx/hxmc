@@ -1199,17 +1199,11 @@ abstract class Generator {
 	function moduleFieldsDecl(body:Array<St>, item:Item, c:TClass, deferredStatics:Array<St>, exposed:Array<St>) {
 		beforeModuleFields(item, c, deferredStatics);
 		var m = fieldsModule(c);
-		// @:expose uses the module path, as Genjs does. A variable is exposed once it has its value.
-		function expose(f:TClassField, later:Bool)
-			Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
-				var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(moduleField(m, f)))]))));
-				if (later) exposed.push(e) else body.push(e);
-			});
 		for (f in c.clStatics) {
 			var fn = item.fns.get(f);
 			if (fn != null) {
 				body.push(exp(st(SFunction(fn))));
-				expose(f, false);
+				exposeModuleField(body, exposed, item, m, f, false);
 				continue;
 			}
 			var v = item.values.get(f);
@@ -1221,9 +1215,17 @@ abstract class Generator {
 				body.push(exp(st(SVar(VLet, [{name: s, init: null}]))));
 				deferredStatics.push(st(SExpr(ex(EAssign("=", ex(EId(s)), v)))));
 			}
-			expose(f, true);
+			exposeModuleField(body, exposed, item, m, f, true);
 		}
 	}
+
+	// @:expose on a module-level field: at the module's path, as Genjs does. A variable (`late`) is exposed once it has
+	// its value.
+	function exposeModuleField(body:Array<St>, exposed:Array<St>, item:Item, m:ModuleDef, f:TClassField, late:Bool)
+		Genjs.processExpose(f.cfMeta, () -> dot(m.mPath) + "." + f.cfName, s -> {
+			var e = st(SExpr(ex(ECall(rt("expose"), [ex(EStr(s)), ex(EId(moduleField(m, f)))]))));
+			if (late) exposed.push(e) else body.push(e);
+		});
 
 	// static variables are exposed later, once they have their values
 	function expose(body:Array<St>, later:Array<St>, c:TClass, item:Item) {

@@ -18,6 +18,15 @@
 // dts has: type Length = number & { readonly [HxTypes.brand]: { readonly "Length": number } };
 // output has: $hx.expose("Exposed.greet",
 // output has: $hx.expose("lib.b",
+// (modules: the entry re-exports them under the last part of their path; a static is not exported)
+// modules output has: export { Circle } from "./Exposed.js";
+// modules output has: export { greet } from "./Exposed.js";
+// modules output has: export { b } from "./Exposed.js";
+// modules output lacks: $hx.expose
+// modules output lacks: makeCircle
+// ts: import { Circle, greet, b } from "./main.ts";
+// ts: const c: Circle = Circle.unit();
+// ts: const s: string = greet() + b + c.describe();
 // dts lacks: get_kind
 // dts lacks: secret
 class Shape {

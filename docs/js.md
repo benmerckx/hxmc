@@ -331,7 +331,16 @@ only for exports it can find statically; use the default import otherwise.
 Included files (`--macro includeFile`) run first, unchanged, from
 `_hx_include.js`, and their top-level declarations become global.
 
-`@:expose` puts classes, statics and module-level fields on the global object.
+In modules mode, `@:expose` makes the package's API: the entry file
+re-exports each exposed class and module-level field under the last part of
+its path (`@:expose("lib.Circle")` on a class of `shapes/Circle.hx` gives
+`export { Circle } from "./shapes/Circle.js"`), and nothing goes on the
+global object. Two exports of
+the same name are an error. An exposed static is not exported, with a warning:
+expose its class, or make it a module-level field. In a bundle, `@:expose`
+puts classes, statics and module-level fields on the global object, as Genjs
+does.
+
 Assigning a module's variable from another module fails, because imports are
 read-only.
 
