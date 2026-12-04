@@ -1,0 +1,183 @@
+package hxmc.es;
+
+import core.Ast;
+
+// Genjs's constructor rewrite (filters.ES6Ctors) builds a class whose constructor uses `this` before `super()`
+// through `_hx_constructor`, which TypeScript cannot type. This pass runs first and moves those statements after
+// `super(...)` when that changes nothing: they only touch the class's own fields, `super`'s arguments have no
+// effects, and the ancestors' constructors only assign such values (an extern root is trusted to).
+class SuperFirst {
+	public static function run(com:Gctx) {
+		for (t in com.types) switch t {
+			case TClassDecl(c) if (c.clSuper != null && !hasClassFlag(c, CExtern)): hoist(c);
+			case _:
+		}
+	}
+
+	static function hoist(c:TClass) {
+		var ctor = c.clConstructor;
+		if (ctor == null) return;
+		var tf = switch ctor.cfExpr {
+			case {eexpr: TFunction(tf)}: tf;
+			case _: return;
+		}
+		var el = switch tf.tfExpr.eexpr {
+			case TBlock(el): el.toArray();
+			case _: return;
+		}
+		var k = -1;
+		for (i in 0...el.length) if (isSuperCall(el[i])) {
+			k = i;
+			break;
+		}
+		if (k <= 0) return;
+		var first = 0;
+		while (first < k && !usesThis(el[first])) first++;
+		if (first == k) return;
+		var kept = el.slice(0, first), moved = el.slice(first, k);
+		var written = new Map<Int, Bool>();
+		for (e in moved) {
+			if (!readsOwn(c, e)) return;
+			for (v => _ in writes(e)) written.set(v, true);
+		}
+		switch el[k].eexpr {
+			case TCall(_, args):
+				for (a in args.toArray()) if (usesThis(a) || !pure(a) || Lambda.exists(reads(a), v -> written.exists(v))) return;
+			case _:
+				return;
+		}
+		if (!inert(c.clSuper.cls)) return;
+		var body = kept.concat([el[k]]).concat(moved).concat(el.slice(k + 1));
+		var e = mk(TBlock(haxe.ds.Vector.fromArrayCopy(body)), tf.tfExpr.etype, tf.tfExpr.epos);
+		ctor.cfExpr = mk(TFunction({tfArgs: tf.tfArgs, tfType: tf.tfType, tfExpr: e}), ctor.cfExpr.etype, ctor.cfExpr.epos);
+	}
+
+	static function isSuperCall(e:TExpr):Bool return e.eexpr.match(TCall({eexpr: TConst(TSuper)}, _));
+
+	// Not an ancestor's variable: its constructor could assign it. Property accessors are calls in the typed
+	// tree, so a Var here is storage.
+	static function own(c:TClass, f:TClassField):Bool {
+		if (!f.cfKind.match(Var(_))) return false;
+		for (x in c.clFields) if (x.cfName == f.cfName) return true;
+		return false;
+	}
+
+	// true if c's constructor and its ancestors' cannot see subclass fields or have effects
+	static final inertCache = new Map<TClass, Bool>();
+
+	static function inert(c:TClass):Bool {
+		if (hasClassFlag(c, CExtern)) return true;
+		var cached = inertCache.get(c);
+		if (cached != null) return cached;
+		inertCache.set(c, false);
+		var ok = switch c.clConstructor {
+			case null: c.clSuper == null || inert(c.clSuper.cls);
+			case {cfExpr: {eexpr: TFunction(tf)}}:
+				var el = switch tf.tfExpr.eexpr {
+					case TBlock(el): el.toArray();
+					case _: [tf.tfExpr];
+				}
+				var calls = 0;
+				Lambda.foreach(el, e -> switch e.eexpr {
+					case TCall({eexpr: TConst(TSuper)}, args):
+						calls++;
+						Lambda.foreach(args.toArray(), a -> !usesThis(a) && pure(a));
+					case TBinop(OpAssign, {eexpr: TField({eexpr: TConst(TThis)}, FInstance(_, _, f))}, v):
+						f.cfKind.match(Var(_)) && !usesThis(v) && pure(v);
+					case TReturn(null):
+						true;
+					case _:
+						!usesThis(e) && pure(e);
+				}) && (c.clSuper == null || inert(c.clSuper.cls));
+			case _: false;
+		}
+		inertCache.set(c, ok);
+		return ok;
+	}
+
+	// `this` inside a closure is rejected, since the closure could run later
+	static function readsOwn(c:TClass, e:TExpr):Bool {
+		var ok = true;
+		function loop(e:TExpr, inFunction:Bool) {
+			if (!ok) return;
+			switch e.eexpr {
+				case TField({eexpr: TConst(TThis)}, FInstance(_, _, f)) if (!inFunction && own(c, f)):
+				case TConst(TThis | TSuper) | TIdent("`this"):
+					ok = false;
+				case TFunction(f):
+					loop(f.tfExpr, true);
+				case _:
+					core.Texpr.iter(x -> loop(x, inFunction), e);
+			}
+		}
+		loop(e, false);
+		return ok;
+	}
+
+	static function writes(e:TExpr):Map<Int, Bool> {
+		var out = new Map<Int, Bool>();
+		function loop(e:TExpr) {
+			switch e.eexpr {
+				case TVar(v, _):
+					out.set(v.vId, true);
+				case TBinop(OpAssign | OpAssignOp(_), {eexpr: TLocal(v)}, _) | TUnop(Increment | Decrement, _, {eexpr: TLocal(v)}):
+					out.set(v.vId, true);
+				case _:
+			}
+			core.Texpr.iter(loop, e);
+		}
+		loop(e);
+		return out;
+	}
+
+	static function reads(e:TExpr):Array<Int> {
+		var out = [];
+		function loop(e:TExpr) {
+			switch e.eexpr {
+				case TLocal(v): out.push(v.vId);
+				case _:
+			}
+			core.Texpr.iter(loop, e);
+		}
+		loop(e);
+		return out;
+	}
+
+	static function usesThis(e:TExpr):Bool {
+		var found = false;
+		function loop(e:TExpr) {
+			if (found) return;
+			switch e.eexpr {
+				case TConst(TThis | TSuper):
+					found = true;
+				case TIdent("`this"):
+					found = true;
+				case _:
+					core.Texpr.iter(loop, e);
+			}
+		}
+		loop(e);
+		return found;
+	}
+
+	// conservative: false for anything that might have effects
+	static function pure(e:TExpr):Bool {
+		return switch e.eexpr {
+			case TConst(_) | TLocal(_) | TTypeExpr(_) | TFunction(_) | TIdent(_): true;
+			case TVar(_, init): init == null || pure(init);
+			case TBinop(OpAssign, {eexpr: TLocal(_)}, b): pure(b);
+			case TBinop(OpAssign | OpAssignOp(_), _, _): false;
+			case TBinop(_, a, b): pure(a) && pure(b);
+			case TUnop(Increment | Decrement, _, _): false;
+			case TUnop(_, _, a): pure(a);
+			case TField(x, FInstance(_, _, f) | FStatic(_, f) | FAnon(f)) if (f.cfKind.match(Var(_))): pure(x);
+			case TField(x, FDynamic(_) | FEnum(_, _)): pure(x);
+			case TArrayDecl(el): Lambda.foreach(el.toArray(), pure);
+			case TObjectDecl(fl): Lambda.foreach(fl.toArray(), f -> pure(f.expr));
+			case TParenthesis(x) | TMeta(_, x) | TCast(x, null): pure(x);
+			case TArray(a, b): pure(a) && pure(b);
+			case TBlock(el): Lambda.foreach(el.toArray(), pure);
+			case _: false;
+		}
+	}
+}
