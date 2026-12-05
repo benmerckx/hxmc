@@ -7,6 +7,7 @@
 //  - a strict-mode word as a name, in a split's file (an ES module)
 //  - a static whose initializer reaches a class of a later module through an interface's method (its
 //    implementations: what it may run)
+//  - strings holding the characters the printer marks source positions with (U+E000, U+E001)
 import regress.Interceptor;
 import regress.Traced;
 
@@ -27,9 +28,12 @@ interface Shape {
 }
 
 class Regressions {
+	static function both(a:String, b:String) return a.charCodeAt(0) + b.charCodeAt(0);
+
 	static function main() {
 		haxe.Log.trace = (v, ?infos) -> js.Syntax.code("console.log({0})", "log: " + Std.string(v));
 		trace(regress.Logging.Metrics.logger.name);
+		trace(both("\u{E000}", "\u{E001}"));
 		var t = new Target();
 		// (a closure: $bind, which keeps the method as it is now)
 		var ring = t.ring;

@@ -247,7 +247,8 @@ class ModuleWriter extends Generator {
 
 	function entryExportLines(entry:String):String {
 		var b = new StringBuf();
-		for (e in entryExports) if (e.field == null) {
+		// (the entry file exports its own items already, so one under its own name needs no line)
+		for (e in entryExports) if (e.field == null && !(e.file == 0 && e.sym.name == e.name)) {
 			var names = e.sym.name == e.name ? e.name : e.sym.name + " as " + e.name;
 			b.add(e.file == 0 ? "export { " + names + " };\n" : "export { " + names + " } from " + Printer.quote(rel(entry, files[e.file].path)) + ";\n");
 		}

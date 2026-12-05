@@ -592,7 +592,7 @@ class Printer {
 			case ERaw(parts):
 				var b = new StringBuf();
 				for (i in 0...parts.length) switch parts[i] {
-					case RText(s): b.add(s);
+					case RText(s): b.add(SourceMap.escape(s));
 					case RValue(e):
 						var next = i + 1 < parts.length ? switch parts[i + 1] {
 							case RText(s): s.charAt(0);
@@ -826,5 +826,5 @@ class Printer {
 		}
 	}
 
-	public static function quote(s:String):String return "\"" + core.StringHelper.sEscape(s) + "\"";
+	public static function quote(s:String):String return "\"" + SourceMap.escape(core.StringHelper.sEscape(s)) + "\"";
 }
