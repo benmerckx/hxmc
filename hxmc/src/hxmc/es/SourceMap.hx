@@ -26,6 +26,10 @@ class SourceMap {
 		return c;
 	}
 
+	// user text with the marker characters escaped, so they cannot be taken for a marker
+	public static function escape(s:String):String
+		return StringTools.replace(StringTools.replace(s, String.fromCharCode(START), "\\uE000"), String.fromCharCode(END), "\\uE001");
+
 	public function mark(pos:Null<Pos>, ?name:String):String {
 		if (pos == null || pos.pmin < 0) return "";
 		marks.push({pos: pos, name: name});

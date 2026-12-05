@@ -4,23 +4,6 @@ package hxmc.es;
 // reject, such as untyped code, casts, GADT type parameters and extern signatures. Types are compared as Dts writes
 // them. Structures and functions are assumed to agree, as they do in Haxe. Also classifies enum abstracts.
 class Casts {
-	// An enum abstract value's literal, typed per enumRep: `0 as $A.X` for an enum member, `0 as unknown as typeof $A.X`
-	// for a unique symbol.
-	public static function enumConstEx(a:TAbstract, c:TConstant, name:String, field:String):Ex {
-		var lit = ex(switch c {
-			case TInt(i): ENum(Std.string(i));
-			case TFloat(s): ENum(s);
-			case TString(s): EStr(s);
-			case TBool(b): EBool(b);
-			case _: ENull;
-		});
-		return switch Casts.enumRep(a) {
-			case EEnum: ex(EAsType(lit, "$" + name + "." + field));
-			case ESymbols: ex(EAsType(ex(EAsType(lit, "unknown")), "typeof $" + name + "." + field));
-			case _: lit;
-		}
-	}
-
 	// whether a value of type `from` needs a cast to go where `to` is expected
 	public static function need(from:T, to:T, depth = 0):Bool {
 		if (depth > 8) return false;
@@ -73,51 +56,7 @@ class Casts {
 		case _: false;
 	}
 
-	// An enum abstract's values as TypeScript literals (`0`, `"a"`). Null if any value is not a constant.
-	public static function enumValues(a:TAbstract):Null<Array<String>> return enums.get(a);
-
-	static final enums = new haxe.ds.ObjectMap<TAbstract, Array<String>>();
-	static var named:Array<{name:String, c:TConstant}> = [];
-
-	// Runs after typing, before DCE removes the inlined enum fields.
-	public static function recordEnums(types:Array<ModuleType>) {
-		enums.clear();
-		literals.clear();
-		fields.clear();
-		for (t in types) switch t {
-			case TAbstractDecl(a) if (a.aEnum && a.aImpl != null):
-				named = [];
-				var v = valuesOf(a.aImpl);
-				if (v != null) {
-					enums.set(a, v);
-					fields.set(a, named);
-				}
-			case _:
-		}
-	}
-
-	public static function enumFields(a:TAbstract):Array<{name:String, c:TConstant}> return fields.get(a) ?? [];
-
-	static final fields = new haxe.ds.ObjectMap<TAbstract, Array<{name:String, c:TConstant}>>();
-
-	static function valuesOf(impl:TClass):Null<Array<String>> {
-		var out = [];
-		for (f in impl.clStatics) if (core.Meta.has(core.Meta.Enum, f.cfMeta) && f.cfKind.match(Var(_))) {
-			var c = constOf(f.cfExpr);
-			var l = c == null ? null : literalOf(c);
-			if (l == null) return null;
-			out.push(l);
-			literals.set(f, c);
-			named.push({name: f.cfName, c: c});
-		}
-		return out.length == 0 ? null : out;
-	}
-
-	public static function enumConst(f:TClassField):Null<TConstant> return literals.get(f);
-
-	static final literals = new haxe.ds.ObjectMap<TClassField, TConstant>();
-
-	static function constOf(e:Null<TExpr>):Null<TConstant> {
+	public static function constOf(e:Null<TExpr>):Null<TConstant> {
 		while (e != null && e.eexpr.match(TCast(_, _) | TParenthesis(_) | TMeta(_, _))) e = switch e.eexpr {
 			case TCast(x, _) | TParenthesis(x) | TMeta(_, x): x;
 			case _: e;
@@ -248,35 +187,10 @@ class Casts {
 		}
 	}
 
-	// How an enum abstract's values are typed in TypeScript. Each value gets a unit type so that switches are exhaustive.
-	// EEnum: a declared enum, for number or string values when the abstract is `to` its type. ESymbols: unique symbols,
-	// when it is not `to` its type. ELiterals: plain literals otherwise. Null if a is not an enum abstract.
-	public static function enumRep(a:TAbstract):Null<EnumRep> {
-		if (enumValues(a) == null) return null;
-		var to = toThis(a);
-		if (to && fromThis(a)) return ELiterals;
-		if (!to) return ESymbols;
-		return Lambda.foreach(enumFields(a), v -> v.c.match(TInt(_) | TFloat(_) | TString(_))) ? EEnum : ELiterals;
-	}
-
-	// the enum abstract whose values a switch on t names in its cases (`case A.X:`)
-	public static function enumCases(t:T):Null<TAbstract> return switch kind(t) {
-		case KAbstract(a) if (enumRep(a) != null && enumRep(a) != ELiterals): a;
+	// the branded abstract t is, if any
+	public static function abstractOf(t:T):Null<TAbstract> return switch kind(t) {
+		case KAbstract(a): a;
 		case _: null;
-	}
-
-	// the enum abstract of t, used to print an inlined value by name (`A.X`)
-	public static function enumOfValue(t:T):Null<TAbstract> return switch kind(t) {
-		case KAbstract(a) if (enumRep(a) != null): a;
-		case _: null;
-	}
-
-	public static function enumName(a:TAbstract, p:TExpr):Null<String> {
-		var c = constOf(p);
-		var l = c == null ? null : literalOf(c);
-		if (l == null) return null;
-		for (v in enumFields(a)) if (literalOf(v.c) == l) return v.name;
-		return null;
 	}
 
 	public static function literalCast(t:T):Bool return switch kind(t) {
@@ -385,12 +299,6 @@ class Casts {
 			case TAnon(_) | TFun(_): KOther;
 		}
 	}
-}
-
-enum EnumRep {
-	EEnum;
-	ESymbols;
-	ELiterals;
 }
 
 private enum Kind {

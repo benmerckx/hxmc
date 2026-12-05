@@ -81,7 +81,7 @@ abstract class StaticsPlacement {
 			if (gen.splitCalls.exists(e)) return;
 			if (gen.typed && inFn > 0) switch e.eexpr {
 				case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null):
-					var a = Casts.enumOfValue(e.etype);
+					var a = gen.enums.ofValue(e.etype);
 					if (a != null && a.aImpl != null) need(TClassDecl(a.aImpl));
 				case _:
 			}

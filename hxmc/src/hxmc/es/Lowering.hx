@@ -133,6 +133,8 @@ class Lowering implements Lower.Resolve {
 
 	public function ts():Bool return gen.typed;
 
+	public function enums():EnumValues return gen.enums;
+
 	public function accessorCall(a:TClassField, args:Int, discarded:Bool) if (gen.propsOn) uses.push(UAccessorCall(a, args, discarded));
 
 	public function accessorTaken(a:TClassField) if (gen.propsOn) uses.push(UAccessorTaken(a));

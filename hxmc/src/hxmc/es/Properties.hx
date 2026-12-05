@@ -182,10 +182,9 @@ class Properties {
 	// Reflection may name an accessor by a string like "get_x". It never uses the @:native name.
 	public function string(s:String) names.set("'" + s, true);
 
-	static final fieldWords = ~/(?:\.\s*|["'])([A-Za-z_$][A-Za-z0-9_$]*)/;
-
 	// Collects the field names that untyped code uses, as `.name` or quoted.
 	public function raw(code:String) {
+		var fieldWords = ~/(?:\.\s*|["'])([A-Za-z_$][A-Za-z0-9_$]*)/;
 		var rest = code;
 		while (fieldWords.match(rest)) {
 			words.set(fieldWords.matched(1), true);

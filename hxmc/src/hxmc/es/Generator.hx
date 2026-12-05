@@ -93,13 +93,14 @@ abstract class Generator {
 			// enum values are always objects, never arrays
 			core.Define.rawUndefine(com.defines, "js_enums_as_arrays");
 			// TypeScript: record enum abstract values before DCE removes the inlined fields
-			com.callbacks.addAfterTyping(types -> Casts.recordEnums(types));
-			com.jsGen = () -> Generator.generate(context.Common.toGctx(com), options);
+			var enums = new EnumValues();
+			com.callbacks.addAfterTyping(enums.record);
+			com.jsGen = () -> Generator.generate(context.Common.toGctx(com), options, enums);
 		}
 	}
 
 	// `writer` lets another compiler use its own Generator subclass
-	public static function generate(com:Gctx, options:Options, ?writer:(Gctx, Options) -> Generator) {
+	public static function generate(com:Gctx, options:Options, enums:EnumValues, ?writer:(Gctx, Options) -> Generator) {
 		// Take the `$hx` runtime classes out of com.types so no later pass treats them as output types. Runtime writes them.
 		var runtime:Array<TClass> = [];
 		var i = 0;
@@ -118,6 +119,7 @@ abstract class Generator {
 			case Modules(Ts): new TsWriter(com, options);
 			case Modules(Esm): new ModuleWriter(com, options);
 		}
+		c.enums = enums;
 		c.runtimeClass = runtime.length > 0 ? runtime[0] : null;
 		c.runtime = new Runtime(c.runtimeClass);
 		for (r in runtime.slice(1)) c.runtime.add(r);
@@ -455,7 +457,7 @@ abstract class Generator {
 
 	// Lowerings ask in parallel and Gctx.hasFeature writes to a shared table, so one at a time (like Genjs's
 	// protectFeatures).
-	static final featuresMutex = new sys.thread.Mutex();
+	final featuresMutex = new sys.thread.Mutex();
 
 	public function feature(f:String):Bool {
 		featuresMutex.acquire();
@@ -818,6 +820,7 @@ abstract class Generator {
 	// lowerings are not replayed: what they name is in `$hx` or untyped.
 	var runtimeClass:Null<TClass> = null;
 	var runtime = new Runtime(null);
+	var enums = new EnumValues();
 	final runtimeCode = new Map<TClassField, String>();
 
 	function runtimeField(f:TClassField):String {
@@ -1009,7 +1012,7 @@ abstract class Generator {
 		for (a in enumObjects) {
 			var x = abstractTypes.get(a);
 			if (x.file != file.id) continue;
-			var o = ex(EObject([for (v in Casts.enumFields(a)) ({key: KName(v.name), value: Casts.enumConstEx(a, v.c, x.sym.name, v.name)} : Prop)]));
+			var o = ex(EObject([for (v in enums.fields(a)) ({key: KName(v.name), value: enums.constEx(a, v.c, x.sym.name, v.name)} : Prop)]));
 			body.push(exp(st(SVar(VConst, [{name: x.sym, init: ex(EAsType(o, "const"))}]))));
 			body.push(st(SBlank));
 		}
@@ -1123,9 +1126,9 @@ abstract class Generator {
 				// enum abstract values that were only inlined still go in the object, first
 				if (o != null) {
 					var missing = [
-						for (v in Casts.enumFields(a))
+						for (v in enums.fields(a))
 							if (!Lambda.exists(o, p -> p.key.match(KName(_ == v.name => true) | KField(_ == v.name => true, _))))
-								({key: KName(v.name), value: Casts.enumConstEx(a, v.c, d.name.name, v.name)} : Prop)
+								({key: KName(v.name), value: enums.constEx(a, v.c, d.name.name, v.name)} : Prop)
 					];
 					o = missing.concat(o);
 				}
