@@ -336,7 +336,7 @@ class ModuleWriter extends Generator {
 	// values object.
 	override function noImpl(t:ModuleType, a:TAbstract) {
 		if (!Casts.branded(a)) return;
-		var values = Casts.enumValues(a) != null;
+		var values = enums.literals(a) != null;
 		if (typed || values) {
 			var s = new Sym(SType(t), a.aPath.name);
 			typeOnly.push(s);

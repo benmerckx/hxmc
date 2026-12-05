@@ -115,7 +115,7 @@ class Bundler extends Generator {
 				save(suffix == ".js" ? this.com.file : Path.withoutExtension(this.com.file) + suffix, main, files[0].smap);
 			});
 		}
-		if (bundled.dts) writeDts(items, props, header(), Path.withoutExtension(this.com.file) + ".d.ts");
+		if (bundled.dts) writeDts(items, props, enums, header(), Path.withoutExtension(this.com.file) + ".d.ts");
 		if (splits.hasSplits()) prune(dir, written);
 	}
 

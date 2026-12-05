@@ -208,10 +208,8 @@ class TsWriter extends ModuleWriter {
 
 	override public function enumConsts(a:TAbstract, c:TClass, name:String):Map<String, Ex> {
 		var consts = new Map<String, Ex>();
-		for (f in c.clStatics) {
-			var v = Casts.enumConst(f);
-			if (v != null) consts.set(f.cfName, Casts.enumConstEx(a, v, name, f.cfName));
-		}
+		for (v in enums.fields(a)) if (Lambda.exists(c.clStatics, f -> f.cfName == v.name))
+			consts.set(v.name, enums.constEx(a, v.c, name, v.name));
 		return consts;
 	}
 
@@ -237,7 +235,7 @@ class TsWriter extends ModuleWriter {
 		var ts = newTs(file, namesOf(file));
 		var branded = false;
 		for (a => x in abstractTypes) if (x.file == file.id && Casts.branded(a)) {
-			var d = abstractDecl(a, x.sym.name, (t, scope) -> {
+			var d = abstractDecl(a, enums, x.sym.name, (t, scope) -> {
 				ts.scope = scope;
 				ts.type(t);
 			}, ps -> ts.params(ps), "$brand");

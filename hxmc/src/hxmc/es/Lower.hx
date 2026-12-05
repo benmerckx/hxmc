@@ -36,6 +36,7 @@ interface Resolve {
 	function enterScope(e:TExpr):Void;
 	function declare(s:Sym):Void;
 	function ts():Bool;
+	function enums():EnumValues;
 	// an abstract's implementation object, for enum abstract values like `A.X`
 	function abstractValue(a:TAbstract, p:Pos):Ex;
 	// Uses that Properties needs to decide which properties can change.
@@ -64,6 +65,7 @@ class Lower {
 	var catchVars:Array<Ex> = [];
 	// `cls` decides which protected fields the code may read in TypeScript
 	final ts:Bool;
+	final enums:EnumValues;
 	public var cls:Null<TClass> = null;
 	// `readonly` fields may be written directly in their own class's constructor
 	public var ctorOf:Null<TClass> = null;
@@ -74,6 +76,7 @@ class Lower {
 		this.com = com;
 		this.r = r;
 		this.ts = r.ts();
+		this.enums = r.enums();
 	}
 
 	// An abstract's constructor is the static `new`, called as `A.new(...)`.
@@ -128,7 +131,7 @@ class Lower {
 			case null | {eexpr: TConst(TNull)}:
 			// an enum abstract default is written by name (`A.X`)
 			case d:
-				var v = d.eexpr.match(TConst(_)) && Casts.enumOfValue(a.variable.vType) != null ? expr({eexpr: d.eexpr, etype: a.variable.vType, epos: d.epos}) : as(expr(d), d.etype, a.variable.vType);
+				var v = d.eexpr.match(TConst(_)) && enums.ofValue(a.variable.vType) != null ? expr({eexpr: d.eexpr, etype: a.variable.vType, epos: d.epos}) : as(expr(d), d.etype, a.variable.vType);
 				body.push(st(SExpr(ex(EAssign("??=", ex(EId(local(a.variable))), v)))));
 		}
 		var oldCatch = catchVars;
@@ -557,11 +560,11 @@ class Lower {
 		inline function knowingCase<R>(vals:Array<Int>, f:Void->R):R return v == null || dead.exists(v.vId) ? f() : knowing(v, vals, f);
 		var on = expr(sw.switchSubject);
 		// on an enum abstract, cases are written by name (`case A.X:`)
-		var enumOf = ts ? Casts.enumCases(sw.switchSubject.etype) : null;
-		if (enumOf != null && !Lambda.foreach(sw.switchCases.toArray(), c -> Lambda.foreach(c.casePatterns.toArray(), p -> Casts.enumName(enumOf, p) != null)))
+		var enumOf = ts ? enums.cases(sw.switchSubject.etype) : null;
+		if (enumOf != null && !Lambda.foreach(sw.switchCases.toArray(), c -> Lambda.foreach(c.casePatterns.toArray(), p -> enums.name(enumOf, p) != null)))
 			enumOf = null;
 		function test(p:TExpr):Ex return if (p.eexpr.match(TConst(TNull))) ex(ENull) else if (enumOf != null)
-			member(r.abstractValue(enumOf, p.epos), Casts.enumName(enumOf, p)) else expr(p);
+			member(r.abstractValue(enumOf, p.epos), enums.name(enumOf, p)) else expr(p);
 		// other branded abstracts are compared with their literal cases as `any`
 		if (ts && enumOf == null && Casts.literalCast(sw.switchSubject.etype) && !on.def.match(EAs(_))) on = ex(EAs(on));
 		// A field an outer case decided may have changed since, say by a method call, but TypeScript still narrows it.
@@ -764,7 +767,7 @@ class Lower {
 		return switch e.eexpr {
 			// inlined enum abstract values by name (`A.X`), only in functions: module code may run before `A` exists
 			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TCast({eexpr: TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_))}, null) if (ts && depth > 0 && enumNamed(e) != null):
-				member(r.abstractValue(Casts.enumOfValue(e.etype), e.epos), enumNamed(e));
+				member(r.abstractValue(enums.ofValue(e.etype), e.epos), enumNamed(e));
 			// a literal typed as a branded abstract lacks the brand
 			case TConst(TInt(_) | TFloat(_) | TString(_) | TBool(_)) | TObjectDecl(_) | TArrayDecl(_)
 				| TBinop(OpAdd | OpSub | OpMult | OpDiv | OpMod | OpShl | OpShr | OpUShr | OpAnd | OpOr | OpXor, _, _) | TUnop(Neg | NegBits, _, _)
@@ -1213,9 +1216,9 @@ class Lower {
 		}
 	}
 
-	static function enumNamed(e:TExpr):Null<String> {
-		var a = Casts.enumOfValue(e.etype);
-		return a == null ? null : Casts.enumName(a, e);
+	function enumNamed(e:TExpr):Null<String> {
+		var a = enums.ofValue(e.etype);
+		return a == null ? null : enums.name(a, e);
 	}
 
 	static function isNull(e:TExpr):Bool return Texpr.skip(e).eexpr.match(TConst(TNull));

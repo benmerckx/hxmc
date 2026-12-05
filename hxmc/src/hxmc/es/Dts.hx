@@ -188,7 +188,7 @@ class Dts {
 
 // Writes `<output>.d.ts` (js.dts), declaring what @:expose puts on the global object. Exposed types are
 // referenced by their exposed path, abstracts go under HxTypes, and everything else is `any`.
-function writeDts(items:Array<Item>, props:Properties, header:String, path:String) {
+function writeDts(items:Array<Item>, props:Properties, enums:EnumValues, header:String, path:String) {
 	var exposedAt = new haxe.ds.ObjectMap<TClass, String>();
 	var entries:Array<{path:String, c:TClass, f:Null<TClassField>}> = [];
 	for (item in items) switch item.t {
@@ -237,7 +237,7 @@ function writeDts(items:Array<Item>, props:Properties, header:String, path:Strin
 	var i = 0, branded = false, types = new StringBuf();
 	while (i < abstracts.length) {
 		var a = abstracts[i++];
-		var d = abstractDecl(a, a.aPath.name, (t, scope) -> dts.type(t, scope), ps -> dts.typeParams(ps, [for (p in ps) p.ttpName]), "HxTypes.brand");
+		var d = abstractDecl(a, enums, a.aPath.name, (t, scope) -> dts.type(t, scope), ps -> dts.typeParams(ps, [for (p in ps) p.ttpName]), "HxTypes.brand");
 		if (d.branded) branded = true;
 		var parts = a.aPath.pack.copy();
 		types.add("declare namespace HxTypes" + [for (p in parts) "." + p].join("") + " {\n" + (d.values == null ? "" : "\t" + d.values + "\n") + "\ttype " + a.aPath.name + d.decl + "\n}\n");
@@ -250,26 +250,26 @@ function writeDts(items:Array<Item>, props:Properties, header:String, path:Strin
 // The TypeScript type of an abstract, e.g. `<T> = V & { ... };`. Casts.hx decides the shape. The brand includes
 // the underlying type so `A<Int>` and `A<String>` differ. For enum abstracts, `values` is an ambient declaration
 // of the values that must come before the type.
-function abstractDecl(a:TAbstract, name:String, type:(T, Array<String>) -> String, params:TypeParams->String,
+function abstractDecl(a:TAbstract, enums:EnumValues, name:String, type:(T, Array<String>) -> String, params:TypeParams->String,
 		brand:String):{decl:String, branded:Bool, values:Null<String>} {
 	var scope = [for (p in a.aParams) p.ttpName];
 	var v = type(a.aThis, scope);
-	var to = Casts.toThis(a), from = Casts.fromThis(a), rep = Casts.enumRep(a);
+	var to = Casts.toThis(a), from = Casts.fromThis(a), rep = enums.rep(a);
 	var values:Null<String> = null, parts;
 	switch rep {
 		case null | ELiterals:
-			var lits = Casts.enumValues(a);
+			var lits = enums.literals(a);
 			var self = lits != null ? (lits.length > 1 ? "(" + lits.join(" | ") + ")" : lits[0]) : (v.indexOf("|") >= 0 || v.indexOf("=>") >= 0 ? "(" + v + ")" : v);
 			var tag = "{ readonly [" + brand + "]: { readonly " + Printer.quote(dot(a.aPath)) + ": " + v + " } }";
 			parts = [if (to && from) v else if (to) self + " & " + tag else tag];
 			if (from && !to) parts.push(v);
 		case EEnum:
-			values = "enum $" + name + " { " + [for (f in Casts.enumFields(a)) f.name + " = " + Casts.literalOf(f.c)].join(", ") + " }";
+			values = "enum $" + name + " { " + [for (f in enums.fields(a)) f.name + " = " + Casts.literalOf(f.c)].join(", ") + " }";
 			parts = ["$" + name];
 			if (from) parts.push(v);
 		case ESymbols:
-			values = "const $" + name + ": { " + [for (f in Casts.enumFields(a)) "readonly " + f.name + ": unique symbol;"].join(" ") + " };";
-			parts = [[for (f in Casts.enumFields(a)) "typeof $" + name + "." + f.name].join(" | ")];
+			values = "const $" + name + ": { " + [for (f in enums.fields(a)) "readonly " + f.name + ": unique symbol;"].join(" ") + " };";
+			parts = [[for (f in enums.fields(a)) "typeof $" + name + "." + f.name].join(" | ")];
 			if (from) parts.push(v);
 	}
 	// Skip `from` itself with other type arguments: TypeScript only allows a type alias to reference itself when deferred.

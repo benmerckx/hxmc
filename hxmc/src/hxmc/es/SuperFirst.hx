@@ -8,13 +8,16 @@ import core.Ast;
 // effects, and the ancestors' constructors only assign such values (an extern root is trusted to).
 class SuperFirst {
 	public static function run(com:Gctx) {
+		var s = new SuperFirst();
 		for (t in com.types) switch t {
-			case TClassDecl(c) if (c.clSuper != null && !hasClassFlag(c, CExtern)): hoist(c);
+			case TClassDecl(c) if (c.clSuper != null && !hasClassFlag(c, CExtern)): s.hoist(c);
 			case _:
 		}
 	}
 
-	static function hoist(c:TClass) {
+	function new() {}
+
+	function hoist(c:TClass) {
 		var ctor = c.clConstructor;
 		if (ctor == null) return;
 		var tf = switch ctor.cfExpr {
@@ -63,9 +66,9 @@ class SuperFirst {
 	}
 
 	// true if c's constructor and its ancestors' cannot see subclass fields or have effects
-	static final inertCache = new Map<TClass, Bool>();
+	final inertCache = new Map<TClass, Bool>();
 
-	static function inert(c:TClass):Bool {
+	function inert(c:TClass):Bool {
 		if (hasClassFlag(c, CExtern)) return true;
 		var cached = inertCache.get(c);
 		if (cached != null) return cached;
